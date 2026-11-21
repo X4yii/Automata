@@ -80,16 +80,19 @@ dependencies {
     implementation deobf('curse.maven:hwyla-253449:2568751')
     runtimeOnly 'curse.maven:u-team-core-273744:2873111'
     runtimeOnly 'curse.maven:useful-backpacks-274338:3104697'
-    [
-        'SpartanWeaponry-1.12.2-1.6.1.jar',
-        'SpartanShields-1.12.2-1.5.5.jar',
-        'SRParasites-1.10.9.jar',
-        'AquaAcrobatics-1.15.4.jar',
-        '+Fugue-0.25.5.jar'
-    ].each { jarName ->
-        def modJar = file("/home/x4yi/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/pene/minecraft/mods/${jarName}")
-        if (modJar.exists()) {
-            devMods deobf(files(modJar))
+    def devModsDir = (findProperty('devModsDir') ?: System.getenv('AUTOMATA_DEV_MODS_DIR') ?: '').toString().trim()
+    if (!devModsDir.isEmpty()) {
+        [
+            'SpartanWeaponry-1.12.2-1.6.1.jar',
+            'SpartanShields-1.12.2-1.5.5.jar',
+            'SRParasites-1.10.9.jar',
+            'AquaAcrobatics-1.15.4.jar',
+            '+Fugue-0.25.5.jar'
+        ].each { jarName ->
+            def modJar = file("${devModsDir}/${jarName}")
+            if (modJar.exists()) {
+                devMods deobf(files(modJar))
+            }
         }
     }
     if (dependOnHei) {
@@ -128,7 +131,7 @@ cleanroom {
 }
 
 tokenEnvoy {
-    set 'MOD_VERSION', project.version
+    set 'MOD_VERSION', mod_version
     set 'MOD_AUTHORS', mod_authors.tokenize(',')*.trim().join('", "')
     set file('tokens.properties')
 }
@@ -166,6 +169,10 @@ tasks.matching { it.name in ['clearSkiesCheck', 'formatJavaCheck'] }.configureEa
 
 tasks.withType(Test).configureEach {
     maxParallelForks = 1
+}
+
+tasks.withType(AbstractArchiveTask).configureEach {
+    archiveVersion.set(mod_version)
 }
 
 // TODO: fundamental Foundation issue
