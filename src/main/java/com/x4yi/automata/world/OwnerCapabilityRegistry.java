@@ -12,9 +12,6 @@ import net.minecraftforge.fml.common.gameevent.PlayerEvent;
 
 import com.x4yi.automata.AutomataMod;
 
-/**
- * Server-side registry of client-reported visual/lighting capabilities per owner UUID.
- */
 @Mod.EventBusSubscriber(modid = AutomataMod.MOD_ID)
 public final class OwnerCapabilityRegistry {
 

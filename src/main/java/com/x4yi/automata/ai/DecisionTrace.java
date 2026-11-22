@@ -1,6 +1,7 @@
 package com.x4yi.automata.ai;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -9,65 +10,73 @@ import net.minecraft.nbt.NBTTagList;
 import net.minecraft.nbt.NBTTagString;
 import net.minecraftforge.common.util.Constants;
 
-/**
- * Fixed-capacity ring buffer recording the most recent high-level AI, weapon,
- * pathfinding, and protection decisions for diagnostics (/automata diag and Telemetry tab).
- */
 public final class DecisionTrace {
 
     public static final int DEFAULT_CAPACITY = 32;
-    private static final long DEDUP_WINDOW_TICKS = 10L;
+    public static final long DEDUP_WINDOW_TICKS = 10L;
 
-    private final String[] entries;
+    private final long[] ticks;
+    private final String[] categories;
+    private final String[] details;
     private int head;
     private int size;
     private String lastCategory = "";
     private String lastDetail = "";
-    private long lastTick = Long.MIN_VALUE;
+    private long lastTick;
+    private boolean hasLast;
 
     public DecisionTrace() {
         this(DEFAULT_CAPACITY);
     }
 
     public DecisionTrace(int capacity) {
-        this.entries = new String[Math.max(4, capacity)];
+        int cap = Math.max(4, capacity);
+        this.ticks = new long[cap];
+        this.categories = new String[cap];
+        this.details = new String[cap];
     }
 
-    public synchronized void record(long tick, String category, String detail) {
+    public void record(long tick, String category, String detail) {
         if (category == null || detail == null) {
             return;
         }
-        if (category.equals(lastCategory)
+        if (hasLast
+                && category.equals(lastCategory)
                 && detail.equals(lastDetail)
+                && tick >= lastTick
                 && (tick - lastTick) < DEDUP_WINDOW_TICKS) {
             return;
         }
         lastCategory = category;
         lastDetail = detail;
         lastTick = tick;
+        hasLast = true;
 
-        String formatted = "[" + tick + "] " + category + ": " + detail;
-        entries[head] = formatted;
-        head = (head + 1) % entries.length;
-        if (size < entries.length) {
+        ticks[head] = tick;
+        categories[head] = category;
+        details[head] = detail;
+        head = (head + 1) % ticks.length;
+        if (size < ticks.length) {
             size++;
         }
     }
 
-    public synchronized List<String> snapshotRecent(int maxLines) {
+    public List<String> snapshotRecent(int maxLines) {
         if (size == 0 || maxLines <= 0) {
             return Collections.emptyList();
         }
         int count = Math.min(size, maxLines);
         List<String> out = new ArrayList<>(count);
-        int start = (head - count + entries.length) % entries.length;
+        int cap = ticks.length;
+        int start = (head - count + cap) % cap;
         for (int i = 0; i < count; i++) {
-            out.add(entries[(start + i) % entries.length]);
+            int idx = (start + i) % cap;
+            out.add("[" + ticks[idx] + "] " + categories[idx] + ": " + details[idx]);
         }
         return out;
     }
 
-    public synchronized void writeToNbt(NBTTagCompound tag, String key, int maxLines) {
+    public void writeToNbt(NBTTagCompound tag, String key, int maxLines) {
         NBTTagList list = new NBTTagList();
         for (String line : snapshotRecent(maxLines)) {
             list.appendTag(new NBTTagString(line));
@@ -87,11 +96,14 @@ public final class DecisionTrace {
         return out;
     }
 
-    public synchronized void clear() {
+    public void clear() {
+        Arrays.fill(categories, null);
+        Arrays.fill(details, null);
         head = 0;
         size = 0;
         lastCategory = "";
         lastDetail = "";
-        lastTick = Long.MIN_VALUE;
+        lastTick = 0L;
+        hasLast = false;
     }
 }

@@ -98,7 +98,7 @@ public final class AutomataConfig {
     @Config.Comment("Allow automata to continue working when their owner is offline (if false, automata pause when owner is offline or dead).")
     public static boolean workWhenOwnerOffline = false;
 
-    @Config.Name("CothInmune")
+    @Config.Name("CothImmune")
     @Config.Comment("Makes automata natively immune to Scape and Run: Parasites COTH infection via SRP's immune list and srpcothimmunity tag.")
     public static boolean cothImmune = true;
 
@@ -146,6 +146,9 @@ public final class AutomataConfig {
     @Config.RangeDouble(min = 0.0D, max = 2.0D)
     public static double arbiterActiveJobBaseWeight = 0.55D;
 
+    @Config.Comment("Last Automata version for which the main-menu in-development notice was dismissed. Clear to show it again.")
+    public static String dismissedDevNoticeVersion = "";
+
     private static volatile String[] cachedBlacklistArray;
     private static volatile Set<ResourceLocation> cachedBlacklistIds = new HashSet<>();
     private static final ConcurrentHashMap<Block, Boolean> CACHED_BLOCK_BLACKLIST = new ConcurrentHashMap<>();
@@ -192,8 +195,11 @@ public final class AutomataConfig {
         }
         Set<ResourceLocation> next = new HashSet<>(current.length * 2);
         for (String entry : current) {
-            if (entry != null && !entry.isEmpty()) {
-                next.add(new ResourceLocation(entry));
+            if (entry != null) {
+                String trimmed = entry.trim();
+                if (!trimmed.isEmpty()) {
+                    next.add(new ResourceLocation(trimmed));
+                }
             }
         }
         cachedBlacklistIds = next;

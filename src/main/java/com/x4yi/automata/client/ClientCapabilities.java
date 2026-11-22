@@ -13,33 +13,59 @@ import net.minecraft.client.gui.GuiVideoSettings;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.event.entity.EntityJoinWorldEvent;
+import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.client.event.ConfigChangedEvent;
 import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
 
 import com.x4yi.automata.AutomataMod;
 import com.x4yi.automata.config.AutomataConfig;
 
-/**
- * Detects client-side dynamic lighting capabilities strictly via lifecycle and GUI events (no polling)
- * and notifies the server only when the effective state changes.
- */
+@SideOnly(Side.CLIENT)
 @Mod.EventBusSubscriber(modid = AutomataMod.MOD_ID, value = Side.CLIENT)
 public final class ClientCapabilities {
 
+    private static final int MAX_INITIAL_SYNC_WAIT_TICKS = 200;
+
     @Nullable
-    private static Boolean lastSentDynamicLights;
-    private static boolean pendingSettingsReeval = false;
+    private static volatile Boolean lastSentDynamicLights;
+    private static volatile boolean pendingSettingsReeval = false;
+    private static volatile boolean pendingInitialSync = false;
+    private static volatile int initialSyncWaitTicks = 0;
+    private static final java.util.concurrent.atomic.AtomicInteger SESSION_GEN =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     private ClientCapabilities() {}
 
-    @SubscribeEvent
-    public static void onClientDisconnect(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
+    private static void resetState() {
         lastSentDynamicLights = null;
         pendingSettingsReeval = false;
+        pendingInitialSync = false;
+        initialSyncWaitTicks = 0;
+    }
+
+    @SubscribeEvent
+    public static void onClientDisconnect(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
+        int gen = SESSION_GEN.incrementAndGet();
+        Minecraft.getMinecraft().addScheduledTask(() -> {
+            if (SESSION_GEN.get() == gen) {
+                resetState();
+            }
+        });
+    }
+
+    @SubscribeEvent
+    public static void onWorldUnload(WorldEvent.Unload event) {
+        if (event.getWorld() != null && event.getWorld().isRemote) {
+            SESSION_GEN.incrementAndGet();
+            resetState();
+        }
     }
 
     @SubscribeEvent
@@ -49,13 +75,34 @@ public final class ClientCapabilities {
         }
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.player != null && event.getEntity() == mc.player) {
-            syncIfChanged(false);
+            SESSION_GEN.incrementAndGet();
+            pendingInitialSync = true;
+            initialSyncWaitTicks = 0;
+            syncIfChanged(true);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || !pendingInitialSync) {
+            return;
+        }
+        if (UINetwork.isServerSupported()) {
+            syncIfChanged(true);
+            return;
+        }
+        if (++initialSyncWaitTicks >= MAX_INITIAL_SYNC_WAIT_TICKS) {
+            pendingInitialSync = false;
         }
     }
 
     @SubscribeEvent
     public static void onGuiOpen(GuiOpenEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
+        if (mc.player == null) {
+            pendingSettingsReeval = false;
+            return;
+        }
         GuiScreen current = mc.currentScreen;
         GuiScreen next = event.getGui();
 
@@ -68,7 +115,7 @@ public final class ClientCapabilities {
         }
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOW)
     public static void onConfigChanged(ConfigChangedEvent.OnConfigChangedEvent event) {
         String modId = event.getModID();
         if (AutomataMod.MOD_ID.equals(modId) || matchesAnyProviderMod(modId)) {
@@ -80,6 +127,7 @@ public final class ClientCapabilities {
         if (!UINetwork.isServerSupported()) {
             return;
         }
+        pendingInitialSync = false;
         boolean current = detectDynamicLightsEnabled();
         if (!force && lastSentDynamicLights != null && lastSentDynamicLights.booleanValue() == current) {
             return;
@@ -115,7 +163,6 @@ public final class ClientCapabilities {
         String modId = colon >= 0 ? trimmed.substring(0, colon).trim() : trimmed;
         String probe = colon >= 0 ? trimmed.substring(colon + 1).trim() : "";
 
-        // OptiFine is loaded as a tweaker/jar without a standard Forge modid in some setups.
         if (!"optifine".equalsIgnoreCase(modId) && !Loader.isModLoaded(modId)) {
             return false;
         }
@@ -164,6 +211,13 @@ public final class ClientCapabilities {
             return true;
         }
         String name = screen.getClass().getName();
-        return name.startsWith("net.optifine.") || name.contains("VideoSettings") || name.contains("GuiModList");
+        return name.startsWith("net.optifine.")
+                || name.contains("VideoSettings")
+                || name.contains("GuiModList")
+                || name.contains("GuiConfig")
+                || name.contains("Shader")
+                || name.contains("Sodium")
+                || name.contains("Angelica")
+                || name.contains("Celeritas");
     }
 }
