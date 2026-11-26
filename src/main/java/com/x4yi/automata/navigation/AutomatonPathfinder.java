@@ -25,6 +25,17 @@ public final class AutomatonPathfinder {
     private static final float COST_EDGE_HAZARD_PENALTY = 0.4F;
     private static final float COST_WATER_PENALTY = 5.5F;
     private static final float COST_OPEN_DOOR = 1.5F;
+    private static final float COST_FLY_LEVEL = 0.80F;
+    private static final float COST_FLY_DIAGONAL = COST_FLY_LEVEL * COST_DIAGONAL;
+    private static final float COST_FLY_VERTICAL = 0.90F;
+    private static final float COST_FLY_ASCEND = 1.15F;
+    private static final float COST_FLY_DIAG_ASCEND = 1.50F;
+    private static final float COST_GLIDE_DOWN = 1.15F;
+    private static final float COST_GLIDE_DIAG_DOWN = 1.50F;
+    private static final float COST_GLIDE_VERTICAL = 0.95F;
+    private static final float COST_TAKEOFF = 1.25F;
+    private static final float HEURISTIC_FLY_VERTICAL = 0.35F;
+    private static final int MAX_FLIGHT_ALTITUDE_MARGIN = 18;
     private static final float HEURISTIC_WEIGHT = 1.05F;
     private static final float[] BARITONE_COEFFICIENTS = {1.5F, 2.0F, 2.5F, 3.0F, 4.0F, 5.0F, 10.0F};
     private static final int[][] DIAG_PARKOUR_OFFSETS = {
@@ -91,9 +102,10 @@ public final class AutomatonPathfinder {
         ScratchBuffers buf = SCRATCH.get();
         buf.reset();
         buf.activePenalties = nodePenalties;
+        buf.allowWingFlight = settings.allowWingFlight();
         try {
             buf.table.putOrUpdate(startKey, startKey, 0.0F, PathNodeAction.WALK, PrimitiveNodeTable.STATE_OPEN);
-            float startH = heuristic(startX, startY, startZ, goalX, goalY, goalZ);
+            float startH = heuristic(startX, startY, startZ, goalX, goalY, goalZ, buf.allowWingFlight);
             buf.heap.push(startKey, startH);
 
             long bestKey = startKey;
@@ -107,6 +119,7 @@ public final class AutomatonPathfinder {
             int expanded = 0;
             int maxNodes = Math.max(64, settings.maxExpandedNodes());
             long maxDurationNanos = settings.maxDurationNanos();
+            int maxFlightY = Math.min(253, Math.max(startY, goalY) + MAX_FLIGHT_ALTITUDE_MARGIN);
 
             while (!buf.heap.isEmpty() && expanded < maxNodes) {
                 if ((expanded & 63) == 0) {
@@ -127,6 +140,7 @@ public final class AutomatonPathfinder {
                 buf.table.setClosed(currentSlot);
                 float currentG = buf.table.getGScore(currentSlot);
                 buf.currentScaffolds = buf.table.getScaffoldsUsed(currentSlot);
+                byte currentAction = buf.table.getAction(currentSlot);
                 long grandParent = buf.table.getParent(currentSlot);
                 if (grandParent == currentKey) {
                     buf.currentPrevDx = 0;
@@ -145,7 +159,7 @@ public final class AutomatonPathfinder {
                     return reconstructPath(world, buf.table, currentKey, startKey, true, expanded, System.nanoTime() - startNanos, buf);
                 }
 
-                float currentH = heuristic(cx, cy, cz, goalX, goalY, goalZ);
+                float currentH = heuristic(cx, cy, cz, goalX, goalY, goalZ, buf.allowWingFlight);
                 if (currentH < bestH) {
                     bestH = currentH;
                     bestKey = currentKey;
@@ -158,8 +172,20 @@ public final class AutomatonPathfinder {
                     }
                 }
 
-                expandCardinalAndVertical(world, buf, settings, currentKey, cx, cy, cz, currentG, goalX, goalY, goalZ);
-                expandDiagonals(world, buf, settings, currentKey, cx, cy, cz, currentG, goalX, goalY, goalZ);
+                boolean virtualSupport = currentAction == PathNodeAction.BRIDGE || currentAction == PathNodeAction.PILLAR_UP;
+                byte belowCell = virtualSupport ? BlockCellType.SOLID : world.getCellType(cx, cy - 1, cz);
+                boolean grounded = virtualSupport
+                        || belowCell == BlockCellType.SOLID
+                        || belowCell == BlockCellType.TALL_OBSTACLE;
+                byte feetCell = world.getCellType(cx, cy, cz);
+                boolean inWater = feetCell == BlockCellType.WATER || belowCell == BlockCellType.WATER;
+
+                expandCardinalAndVertical(
+                        world, buf, settings, currentKey, cx, cy, cz, currentG,
+                        goalX, goalY, goalZ, maxFlightY, currentAction, grounded, inWater, feetCell == BlockCellType.WATER);
+                if (grounded || inWater) {
+                    expandDiagonals(world, buf, settings, currentKey, cx, cy, cz, currentG, goalX, goalY, goalZ);
+                }
             }
 
             long partialKey = selectBestPartialKey(startX, startY, startZ, goalY, startKey, startH, bestKey, bestH, coeffBestKeys);
@@ -222,68 +248,83 @@ public final class AutomatonPathfinder {
             float currentG,
             int goalX,
             int goalY,
-            int goalZ) {
-        int parentSlot = buf.table.findSlot(parentKey);
-        int parentScaffolds = parentSlot >= 0 ? buf.table.getScaffoldsUsed(parentSlot) : 0;
+            int goalZ,
+            int maxFlightY,
+            byte parentAction,
+            boolean grounded,
+            boolean inWater,
+            boolean feetWater) {
         boolean canScaffoldMore = settings.allowScaffolding()
                 && (settings.availableScaffoldBlocks() == Integer.MAX_VALUE
-                        || parentScaffolds < settings.availableScaffoldBlocks());
+                        || buf.currentScaffolds < settings.availableScaffoldBlocks());
 
-        for (int dir = 0; dir < 4; dir++) {
-            int dx = CARDINAL_DX[dir];
-            int dz = CARDINAL_DZ[dir];
-            int nx = cx + dx;
-            int nz = cz + dz;
+        if (grounded || inWater) {
+            for (int dir = 0; dir < 4; dir++) {
+                int dx = CARDINAL_DX[dir];
+                int dz = CARDINAL_DZ[dir];
+                int nx = cx + dx;
+                int nz = cz + dz;
 
-            if (canStandAt(world, nx, cy, nz)) {
-                offerNode(world, buf, parentKey, nx, cy, nz, currentG + COST_CARDINAL, PathNodeAction.WALK, goalX, goalY, goalZ);
-            } else if (canSwimAt(world, cx, cy, cz, nx, cy, nz)) {
-                offerNode(world, buf, parentKey, nx, cy, nz, currentG + COST_CARDINAL, PathNodeAction.WALK, goalX, goalY, goalZ);
-                if (world.isPassable(cx, cy + 2, cz) && canSwimAt(world, cx, cy, cz, nx, cy + 1, nz)) {
+                if (canStandAt(world, nx, cy, nz)) {
+                    offerNode(world, buf, parentKey, nx, cy, nz, currentG + COST_CARDINAL, PathNodeAction.WALK, goalX, goalY, goalZ);
+                } else if (canSwimAt(world, cx, cy, cz, nx, cy, nz)) {
+                    offerNode(world, buf, parentKey, nx, cy, nz, currentG + COST_CARDINAL, PathNodeAction.WALK, goalX, goalY, goalZ);
+                    if (world.isPassable(cx, cy + 2, cz) && canSwimAt(world, cx, cy, cz, nx, cy + 1, nz)) {
+                        offerNode(world, buf, parentKey, nx, cy + 1, nz, currentG + COST_JUMP_UP, PathNodeAction.JUMP, goalX, goalY, goalZ);
+                    }
+                    if (canSwimAt(world, cx, cy, cz, nx, cy - 1, nz)) {
+                        offerNode(world, buf, parentKey, nx, cy - 1, nz, currentG + COST_FALL_PER_BLOCK, PathNodeAction.FALL, goalX, goalY, goalZ);
+                    }
+                } else if (world.isPassable(cx, cy + 2, cz) && canStandAt(world, nx, cy + 1, nz)) {
                     offerNode(world, buf, parentKey, nx, cy + 1, nz, currentG + COST_JUMP_UP, PathNodeAction.JUMP, goalX, goalY, goalZ);
+                } else if (world.isPassable(nx, cy, nz) && world.isPassable(nx, cy + 1, nz)) {
+                    int landY = traceSafeFallY(world, nx, cy, nz, settings.maxFallDistance());
+                    if (landY != Integer.MIN_VALUE) {
+                        int drop = cy - landY;
+                        float fallCost = COST_CARDINAL + drop * COST_FALL_PER_BLOCK;
+                        offerNode(world, buf, parentKey, nx, landY, nz, currentG + fallCost, PathNodeAction.FALL, goalX, goalY, goalZ);
+                    } else if (grounded && canScaffoldMore
+                            && world.getCellType(nx, cy - 1, nz) != BlockCellType.HAZARD) {
+                        offerNode(world, buf, parentKey, nx, cy, nz, currentG + COST_BRIDGE, PathNodeAction.BRIDGE, goalX, goalY, goalZ);
+                    }
+                } else if (settings.allowBreakThrough()) {
+                    tryBreakThroughMoves(world, buf, parentKey, cx, cy, cz, nx, nz, currentG, goalX, goalY, goalZ);
                 }
-                if (canSwimAt(world, cx, cy, cz, nx, cy - 1, nz)) {
-                    offerNode(world, buf, parentKey, nx, cy - 1, nz, currentG + COST_FALL_PER_BLOCK, PathNodeAction.FALL, goalX, goalY, goalZ);
+
+                if (grounded && settings.allowSprintJump() && world.isPassable(cx, cy + 2, cz)) {
+                    trySprintJump(world, buf, settings, parentKey, cx, cy, cz, dx, dz, currentG, goalX, goalY, goalZ);
                 }
-            } else if (world.isPassable(cx, cy + 2, cz) && canStandAt(world, nx, cy + 1, nz)) {
-                offerNode(world, buf, parentKey, nx, cy + 1, nz, currentG + COST_JUMP_UP, PathNodeAction.JUMP, goalX, goalY, goalZ);
-            } else if (world.isPassable(nx, cy, nz) && world.isPassable(nx, cy + 1, nz)) {
-                int landY = traceSafeFallY(world, nx, cy, nz, settings.maxFallDistance());
-                if (landY != Integer.MIN_VALUE) {
-                    int drop = cy - landY;
-                    float fallCost = COST_CARDINAL + drop * COST_FALL_PER_BLOCK;
-                    offerNode(world, buf, parentKey, nx, landY, nz, currentG + fallCost, PathNodeAction.FALL, goalX, goalY, goalZ);
-                } else if (canScaffoldMore
-                        && world.getCellType(nx, cy - 1, nz) != BlockCellType.HAZARD) {
-                    offerNode(world, buf, parentKey, nx, cy, nz, currentG + COST_BRIDGE, PathNodeAction.BRIDGE, goalX, goalY, goalZ);
-                }
-            } else if (settings.allowBreakThrough()) {
-                tryBreakThroughMoves(world, buf, parentKey, cx, cy, cz, nx, nz, currentG, goalX, goalY, goalZ);
             }
 
-            if (settings.allowSprintJump() && world.isPassable(cx, cy + 2, cz)) {
-                trySprintJump(world, buf, settings, parentKey, cx, cy, cz, dx, dz, currentG, goalX, goalY, goalZ);
+            if (grounded && settings.allowSprintJump() && world.isPassable(cx, cy + 2, cz)) {
+                tryDiagonalParkourJumps(world, buf, parentKey, cx, cy, cz, currentG, goalX, goalY, goalZ);
+            }
+
+            if (feetWater) {
+                if (world.isPassable(cx, cy + 1, cz) && world.isWater(cx, cy + 1, cz)) {
+                    offerNode(world, buf, parentKey, cx, cy + 1, cz, currentG + COST_JUMP_UP, PathNodeAction.JUMP, goalX, goalY, goalZ);
+                }
+                if (world.isPassable(cx, cy - 1, cz) && world.isWater(cx, cy - 1, cz)) {
+                    offerNode(world, buf, parentKey, cx, cy - 1, cz, currentG + COST_FALL_PER_BLOCK, PathNodeAction.FALL, goalX, goalY, goalZ);
+                }
+            }
+
+            if (grounded && canScaffoldMore
+                    && world.isPassable(cx, cy + 1, cz)
+                    && world.isPassable(cx, cy + 2, cz)
+                    && world.getCellType(cx, cy, cz) != BlockCellType.HAZARD) {
+                offerNode(world, buf, parentKey, cx, cy + 1, cz, currentG + COST_PILLAR_UP, PathNodeAction.PILLAR_UP, goalX, goalY, goalZ);
+            }
+        } else if (!settings.allowWingFlight()) {
+            int landY = traceSafeFallY(world, cx, cy, cz, settings.maxFallDistance());
+            if (landY != Integer.MIN_VALUE && landY < cy) {
+                float fallCost = (cy - landY) * COST_FALL_PER_BLOCK;
+                offerNode(world, buf, parentKey, cx, landY, cz, currentG + fallCost, PathNodeAction.FALL, goalX, goalY, goalZ);
             }
         }
 
-        if (settings.allowSprintJump() && world.isPassable(cx, cy + 2, cz)) {
-            tryDiagonalParkourJumps(world, buf, parentKey, cx, cy, cz, currentG, goalX, goalY, goalZ);
-        }
-
-        if (world.isWater(cx, cy, cz)) {
-            if (world.isPassable(cx, cy + 1, cz) && world.isWater(cx, cy + 1, cz)) {
-                offerNode(world, buf, parentKey, cx, cy + 1, cz, currentG + COST_JUMP_UP, PathNodeAction.JUMP, goalX, goalY, goalZ);
-            }
-            if (world.isPassable(cx, cy - 1, cz) && world.isWater(cx, cy - 1, cz)) {
-                offerNode(world, buf, parentKey, cx, cy - 1, cz, currentG + COST_FALL_PER_BLOCK, PathNodeAction.FALL, goalX, goalY, goalZ);
-            }
-        }
-
-        if (canScaffoldMore
-                && world.isPassable(cx, cy + 1, cz)
-                && world.isPassable(cx, cy + 2, cz)
-                && world.getCellType(cx, cy, cz) != BlockCellType.HAZARD) {
-            offerNode(world, buf, parentKey, cx, cy + 1, cz, currentG + COST_PILLAR_UP, PathNodeAction.PILLAR_UP, goalX, goalY, goalZ);
+        if (settings.allowWingFlight()) {
+            tryWingFlightMoves(world, buf, parentKey, parentAction, cx, cy, cz, currentG, goalX, goalY, goalZ, maxFlightY);
         }
     }
 
@@ -505,6 +546,108 @@ public final class AutomatonPathfinder {
         }
     }
 
+    private static boolean isAirFlightCell(INavigationWorldView world, int x, int y, int z) {
+        return world.getCellType(x, y, z) == BlockCellType.AIR;
+    }
+
+    private static void tryWingFlightMoves(
+            INavigationWorldView world,
+            ScratchBuffers buf,
+            long parentKey,
+            byte parentAction,
+            int cx,
+            int cy,
+            int cz,
+            float currentG,
+            int goalX,
+            int goalY,
+            int goalZ,
+            int maxFlightY) {
+        byte originCell = world.getCellType(cx, cy, cz);
+        if (originCell == BlockCellType.HAZARD || originCell == BlockCellType.WATER) {
+            return;
+        }
+        boolean parentWasAir = parentAction == PathNodeAction.FLY || parentAction == PathNodeAction.GLIDE_DOWN;
+        float takeoffCost = parentWasAir ? 0.0F : COST_TAKEOFF;
+        boolean originThreeTall = isAirFlightCell(world, cx, cy + 2, cz);
+
+        if (cy + 1 <= maxFlightY
+                && originThreeTall
+                && isAirFlightCell(world, cx, cy + 1, cz)
+                && isAirFlightCell(world, cx, cy + 3, cz)) {
+            offerNode(world, buf, parentKey, cx, cy + 1, cz, currentG + takeoffCost + COST_FLY_VERTICAL, PathNodeAction.FLY, goalX, goalY, goalZ);
+        }
+        if (cy - 1 > 0
+                && isAirFlightCell(world, cx, cy - 1, cz)
+                && world.getCellType(cx, cy - 2, cz) != BlockCellType.HAZARD) {
+            offerNode(world, buf, parentKey, cx, cy - 1, cz, currentG + COST_GLIDE_VERTICAL, PathNodeAction.GLIDE_DOWN, goalX, goalY, goalZ);
+        }
+
+        for (int dir = 0; dir < 4; dir++) {
+            int nx = cx + CARDINAL_DX[dir];
+            int nz = cz + CARDINAL_DZ[dir];
+            for (int dy = -1; dy <= 1; dy++) {
+                int ny = cy + dy;
+                if (ny <= 0 || ny > maxFlightY) {
+                    continue;
+                }
+                if (dy >= 0 && !originThreeTall) {
+                    continue;
+                }
+                if (dy < 0 && !isAirFlightCell(world, nx, cy + 1, nz)) {
+                    continue;
+                }
+                if (isAirFlightCell(world, nx, ny, nz)
+                        && isAirFlightCell(world, nx, ny + 1, nz)
+                        && (dy < 0 || isAirFlightCell(world, nx, ny + 2, nz))
+                        && world.getCellType(nx, ny - 1, nz) != BlockCellType.HAZARD) {
+                    byte action = dy < 0 ? PathNodeAction.GLIDE_DOWN : PathNodeAction.FLY;
+                    float baseCost = dy < 0 ? COST_GLIDE_DOWN : (dy > 0 ? COST_FLY_ASCEND : COST_FLY_LEVEL);
+                    float stepCost = dy < 0 ? baseCost : (takeoffCost + baseCost);
+                    offerNode(world, buf, parentKey, nx, ny, nz, currentG + stepCost, action, goalX, goalY, goalZ);
+                }
+            }
+        }
+
+        for (int dir = 0; dir < 4; dir++) {
+            int dx = DIAG_DX[dir];
+            int dz = DIAG_DZ[dir];
+            int nx = cx + dx;
+            int nz = cz + dz;
+            if (!isAirFlightCell(world, cx + dx, cy, cz)
+                    || !isAirFlightCell(world, cx + dx, cy + 1, cz)
+                    || !isAirFlightCell(world, cx, cy, cz + dz)
+                    || !isAirFlightCell(world, cx, cy + 1, cz + dz)) {
+                continue;
+            }
+            for (int dy = -1; dy <= 1; dy++) {
+                int ny = cy + dy;
+                if (ny <= 0 || ny > maxFlightY) {
+                    continue;
+                }
+                if (dy >= 0 && !originThreeTall) {
+                    continue;
+                }
+                if (dy > 0 && (!isAirFlightCell(world, cx + dx, cy + 2, cz)
+                        || !isAirFlightCell(world, cx, cy + 2, cz + dz))) {
+                    continue;
+                }
+                if (dy < 0 && !isAirFlightCell(world, nx, cy + 1, nz)) {
+                    continue;
+                }
+                if (isAirFlightCell(world, nx, ny, nz)
+                        && isAirFlightCell(world, nx, ny + 1, nz)
+                        && (dy < 0 || isAirFlightCell(world, nx, ny + 2, nz))
+                        && world.getCellType(nx, ny - 1, nz) != BlockCellType.HAZARD) {
+                    byte action = dy < 0 ? PathNodeAction.GLIDE_DOWN : PathNodeAction.FLY;
+                    float baseCost = dy < 0 ? COST_GLIDE_DIAG_DOWN : (dy > 0 ? COST_FLY_DIAG_ASCEND : COST_FLY_DIAGONAL);
+                    float stepCost = dy < 0 ? baseCost : (takeoffCost + baseCost);
+                    offerNode(world, buf, parentKey, nx, ny, nz, currentG + stepCost, action, goalX, goalY, goalZ);
+                }
+            }
+        }
+    }
+
     private static boolean canStandAt(INavigationWorldView world, int x, int y, int z) {
         return world.isSolidSupport(x, y - 1, z) && hasBodyClearance(world, x, y, z);
     }
@@ -559,11 +702,13 @@ public final class AutomatonPathfinder {
         long key = PackedPos.pack(nx, ny, nz);
         float failurePenalty = buf.activePenalties != null ? buf.activePenalties.get(key) : 0.0F;
         float doorPenalty = (world.isClosedDoor(nx, ny, nz) || world.isClosedDoor(nx, ny + 1, nz)) ? COST_OPEN_DOOR : 0.0F;
+        boolean isWingAction = action == PathNodeAction.FLY || action == PathNodeAction.GLIDE_DOWN;
+        float edgePenalty = isWingAction ? 0.0F : edgeHazardPenalty(world, nx, ny, nz);
         float adjustedG = tentativeG
                 + dirPenalty
                 + failurePenalty
                 + doorPenalty
-                + edgeHazardPenalty(world, nx, ny, nz)
+                + edgePenalty
                 + enclosedPenalty(world, nx, ny, nz)
                 + waterPenalty(world, parentKey, nx, ny, nz, goalX, goalY, goalZ);
         int slot = buf.table.findOrInsertSlot(key);
@@ -578,7 +723,7 @@ public final class AutomatonPathfinder {
                 ? Math.min(65535, buf.currentScaffolds + 1)
                 : buf.currentScaffolds;
         buf.table.updateSlot(slot, parentKey, adjustedG, action, PrimitiveNodeTable.STATE_OPEN, (short) nextScaffolds);
-        float fScore = adjustedG + heuristic(nx, ny, nz, goalX, goalY, goalZ) * HEURISTIC_WEIGHT;
+        float fScore = adjustedG + heuristic(nx, ny, nz, goalX, goalY, goalZ, buf.allowWingFlight) * HEURISTIC_WEIGHT;
         buf.heap.push(key, fScore);
     }
 
@@ -636,13 +781,17 @@ public final class AutomatonPathfinder {
         return (alreadyInWater || goalInWater) ? 1.0F : COST_WATER_PENALTY;
     }
 
-    private static float heuristic(int x, int y, int z, int gx, int gy, int gz) {
+    private static float heuristic(int x, int y, int z, int gx, int gy, int gz, boolean allowWingFlight) {
         int dx = Math.abs(gx - x);
         int dy = Math.abs(gy - y);
         int dz = Math.abs(gz - z);
         int minXZ = Math.min(dx, dz);
         int maxXZ = Math.max(dx, dz);
-        return (minXZ * COST_DIAGONAL) + (maxXZ - minXZ) + dy * 1.15F;
+        float horiz = (minXZ * COST_DIAGONAL) + (maxXZ - minXZ);
+        if (allowWingFlight) {
+            return horiz * COST_FLY_LEVEL + dy * HEURISTIC_FLY_VERTICAL;
+        }
+        return horiz + dy * 1.15F;
     }
 
     private static PathResult reconstructPath(
@@ -703,27 +852,45 @@ public final class AutomatonPathfinder {
 
         int anchor = 0;
         while (anchor < count - 1) {
-            if (actions[anchor + 1] != PathNodeAction.WALK) {
-                anchor++;
+            byte nextAction = actions[anchor + 1];
+            if (nextAction == PathNodeAction.WALK) {
+                int anchorY = PackedPos.unpackY(steps[anchor]);
+                int farthest = anchor + 1;
+                int maxProbe = Math.min(count, anchor + 25);
+                for (int probe = anchor + 2; probe < maxProbe; probe++) {
+                    if (actions[probe] != PathNodeAction.WALK || PackedPos.unpackY(steps[probe]) != anchorY) {
+                        break;
+                    }
+                    if (hasWalkLineOfSight(world, steps[anchor], steps[probe], buf)) {
+                        farthest = probe;
+                    }
+                }
+                anchor = farthest;
                 outSteps[out] = steps[anchor];
-                outActions[out] = actions[anchor];
+                outActions[out] = PathNodeAction.WALK;
                 out++;
                 continue;
             }
-            int anchorY = PackedPos.unpackY(steps[anchor]);
-            int farthest = anchor + 1;
-            int maxProbe = Math.min(count, anchor + 25);
-            for (int probe = anchor + 2; probe < maxProbe; probe++) {
-                if (actions[probe] != PathNodeAction.WALK || PackedPos.unpackY(steps[probe]) != anchorY) {
-                    break;
+            if (actions[anchor] == PathNodeAction.FLY && nextAction == PathNodeAction.FLY) {
+                int farthest = anchor + 1;
+                int maxProbe = Math.min(count, anchor + 12);
+                for (int probe = anchor + 2; probe < maxProbe; probe++) {
+                    if (actions[probe] != PathNodeAction.FLY) {
+                        break;
+                    }
+                    if (hasFlightLineOfSight(world, steps[anchor], steps[probe], buf)) {
+                        farthest = probe;
+                    }
                 }
-                if (hasWalkLineOfSight(world, steps[anchor], steps[probe], buf)) {
-                    farthest = probe;
-                }
+                anchor = farthest;
+                outSteps[out] = steps[anchor];
+                outActions[out] = PathNodeAction.FLY;
+                out++;
+                continue;
             }
-            anchor = farthest;
+            anchor++;
             outSteps[out] = steps[anchor];
-            outActions[out] = PathNodeAction.WALK;
+            outActions[out] = actions[anchor];
             out++;
         }
         return new PathResult(
@@ -732,6 +899,53 @@ public final class AutomatonPathfinder {
                 complete,
                 expanded,
                 elapsedNanos);
+    }
+
+    private static boolean hasFlightLineOfSight(INavigationWorldView world, long fromKey, long toKey, ScratchBuffers buf) {
+        double x0 = PackedPos.unpackX(fromKey) + 0.5D;
+        double y0 = PackedPos.unpackY(fromKey) + 0.5D;
+        double z0 = PackedPos.unpackZ(fromKey) + 0.5D;
+        double x1 = PackedPos.unpackX(toKey) + 0.5D;
+        double y1 = PackedPos.unpackY(toKey) + 0.5D;
+        double z1 = PackedPos.unpackZ(toKey) + 0.5D;
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double dz = z1 - z0;
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < 0.001D) {
+            return true;
+        }
+        double horizLen = Math.sqrt(dx * dx + dz * dz);
+        double perpX = horizLen > 1.0E-4D ? (-dz / horizLen) * 0.38D : 0.0D;
+        double perpZ = horizLen > 1.0E-4D ? (dx / horizLen) * 0.38D : 0.0D;
+        int samples = Math.max(2, (int) Math.ceil(dist / 0.30D));
+        for (int i = 1; i <= samples; i++) {
+            double t = (double) i / samples;
+            double cx = x0 + dx * t;
+            double cy = y0 + dy * t;
+            double cz = z0 + dz * t;
+            int sy = (int) Math.floor(cy);
+            if (!isFlightColumnClear(world, (int) Math.floor(cx), sy, (int) Math.floor(cz), buf)) {
+                return false;
+            }
+            if (horizLen > 1.0E-4D) {
+                if (!isFlightColumnClear(world, (int) Math.floor(cx + perpX), sy, (int) Math.floor(cz + perpZ), buf)
+                        || !isFlightColumnClear(world, (int) Math.floor(cx - perpX), sy, (int) Math.floor(cz - perpZ), buf)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean isFlightColumnClear(INavigationWorldView world, int sx, int sy, int sz, ScratchBuffers buf) {
+        if (!isAirFlightCell(world, sx, sy, sz)
+                || !isAirFlightCell(world, sx, sy + 1, sz)
+                || !isAirFlightCell(world, sx, sy + 2, sz)
+                || world.getCellType(sx, sy - 1, sz) == BlockCellType.HAZARD) {
+            return false;
+        }
+        return buf.activePenalties == null || buf.activePenalties.get(PackedPos.pack(sx, sy, sz)) <= 0.0F;
     }
 
     private static boolean hasWalkLineOfSight(INavigationWorldView world, long fromKey, long toKey, ScratchBuffers buf) {
@@ -803,6 +1017,7 @@ public final class AutomatonPathfinder {
         int currentScaffolds;
         int currentPrevDx;
         int currentPrevDz;
+        boolean allowWingFlight;
         @Nullable
         it.unimi.dsi.fastutil.longs.Long2FloatMap activePenalties;
 
@@ -816,6 +1031,10 @@ public final class AutomatonPathfinder {
         void reset() {
             heap.clear();
             table.clear();
+            if (reverseKeys.length > 4096) {
+                reverseKeys = new long[256];
+                reverseActions = new byte[256];
+            }
         }
 
         void ensureReverseCapacity(int needed) {

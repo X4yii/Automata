@@ -199,7 +199,7 @@ public final class WorldEntitySpatialIndex {
                         if (!bot.isDowned()) {
                             friendlies.add(bot);
                         }
-                    } else if (entity instanceof EntityPlayer) {
+                    } else if (entity instanceof EntityPlayer || entity instanceof net.minecraft.entity.IEntityOwnable) {
                         friendlies.add(living);
                     }
                 }

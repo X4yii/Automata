@@ -203,7 +203,16 @@ public final class AdaptiveThreatAnalyzer {
         if (target == null) {
             return false;
         }
-        if (target instanceof EntityFlying || target instanceof EntityGhast || SrpCompat.isSrpFlying(target)) {
+        if (bot != null && bot.world instanceof net.minecraft.world.WorldServer ws) {
+            return AerialCombatController.isAerialEnemy(ws, target);
+        }
+        if (com.x4yi.automata.compat.ModCompatBridge.isModdedFlying(target)
+                || target instanceof EntityFlying
+                || target instanceof EntityBlaze
+                || target instanceof net.minecraft.entity.boss.EntityWither
+                || target instanceof net.minecraft.entity.boss.EntityDragon
+                || target instanceof net.minecraft.entity.monster.EntityVex
+                || target.hasNoGravity()) {
             return true;
         }
         return bot != null && !target.onGround && !target.isInWater() && (target.posY - bot.posY) > 2.5D;
@@ -217,9 +226,7 @@ public final class AdaptiveThreatAnalyzer {
                 || target instanceof EntityBlaze
                 || target instanceof EntityGhast
                 || target instanceof EntityShulker
-                || SrpCompat.isSrpShooter(target)
-                || SrpCompat.isSrpPuller(target)
-                || isSrpParasite(target);
+                || com.x4yi.automata.compat.ModCompatBridge.isModdedRangedOrPuller(target);
     }
 
     public static boolean isBossOrHighThreat(@Nullable EntityLivingBase target) {

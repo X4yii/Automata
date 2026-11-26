@@ -25,10 +25,17 @@ public class GuardJob implements IAutomatonJob {
     public boolean hasCommittedWork(IAutomatonContext publicCtx) {
         AutomatonAIContext ctx = AutomataAPI.requireInternalContext(publicCtx);
         EntityAutomaton bot = ctx.getAutomaton();
+        long now = ctx.getWorldTime();
+        long lastEngaged = ctx.getCombatTacticsState().lastEngagedTick;
+        boolean recentlyEngaged = lastEngaged >= 0L && now >= lastEngaged && (now - lastEngaged) <= 40L;
         if (ctx.getCombatTacticsState().activeTargetId >= 0
-                || (ctx.getWorldTime() - ctx.getCombatTacticsState().lastEngagedTick <= 40L)
+                || recentlyEngaged
                 || bot.getRevengeTarget() != null) {
             return true;
+        }
+        BlockPos pos1 = ctx.getTaskConfig().getPos1();
+        if (pos1 != null) {
+            return bot.getDistanceSqToCenter(pos1) > 144.0D;
         }
         if (bot.getOwnerUuid() != null) {
             EntityPlayer owner = ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid());
@@ -47,14 +54,16 @@ public class GuardJob implements IAutomatonJob {
                 ? ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid())
                 : null;
 
-        BlockPos anchor = owner != null
-                ? owner.getPosition()
-                : (ctx.getTaskConfig().getPos1() != null ? ctx.getTaskConfig().getPos1() : bot.getPosition());
+        BlockPos pos1 = ctx.getTaskConfig().getPos1();
+        BlockPos anchor = pos1 != null ? pos1 : (owner != null ? owner.getPosition() : bot.getPosition());
+        EntityPlayer escortOwner = pos1 != null ? null : owner;
         double radius = ctx.getTaskConfig().getCombatRadius();
+        CombatJobSupport.setCombatLeash(ctx, anchor, radius);
 
         EntityLivingBase ownerAttacker = owner != null ? owner.getRevengeTarget() : null;
-        if (ownerAttacker != null && CombatJobSupport.isValidCombatCandidate(ctx, ownerAttacker)
-                && bot.getDistanceSq(ownerAttacker) <= radius * radius) {
+        if (ownerAttacker != null
+                && CombatJobSupport.isValidCombatCandidate(ctx, ownerAttacker)
+                && ownerAttacker.getDistanceSqToCenter(anchor) <= radius * radius) {
             if (ctx.getTaskConfig().isSquadCooperation()) {
                 ctx.getBlackboard().reportPriorityTarget(
                         bot.getEntityId(), ownerAttacker.getEntityId(), 0.25D, ctx.getWorldTime(), 40L);
@@ -64,10 +73,11 @@ public class GuardJob implements IAutomatonJob {
         }
 
         EntityLivingBase target = CombatJobSupport.findNearestTarget(
-                ctx, anchor, radius, candidate -> candidate instanceof IMob || candidate == bot.getRevengeTarget());
+                ctx, anchor, radius, candidate -> EntityRelationClassifier.isHostileCandidate(candidate, bot));
         if (target != null) {
             CombatJobSupport.engageTarget(ctx, target, false);
         } else {
+            CombatJobSupport.clearActiveTarget(ctx, bot);
             SquadBlackboard.ReviveAlert reviveAlert = ctx.getTaskConfig().isSquadCooperation()
                     ? ctx.getBlackboard().findNearestActiveReviveAlert(
                             bot.getEntityId(), bot.getPosition(), 2304.0D, ctx.getWorldTime())
@@ -75,7 +85,7 @@ public class GuardJob implements IAutomatonJob {
             if (reviveAlert != null) {
                 CombatJobSupport.escortOwnerOrAnchor(ctx, null, reviveAlert.pos(), false);
             } else {
-                CombatJobSupport.escortOwnerOrAnchor(ctx, owner, ctx.getTaskConfig().getPos1(), false);
+                CombatJobSupport.escortOwnerOrAnchor(ctx, escortOwner, pos1, false);
             }
         }
     }

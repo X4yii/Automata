@@ -7,7 +7,6 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.WorldServer;
-import net.minecraftforge.common.util.FakePlayer;
 
 import com.x4yi.automata.ai.EquipmentSelector;
 import com.x4yi.automata.entity.EntityAutomaton;
@@ -55,8 +54,7 @@ public final class MiningProgressController {
         EquipmentSelector.equipBestToolFor(automaton, world, pos, state);
         automaton.getMovementController().lookAtBlockFace(pos);
         automaton.swingArm(EnumHand.MAIN_HAND);
-        FakePlayer fake = FakePlayerService.acquireSynced(world, automaton);
-        float delta = state.getPlayerRelativeBlockHardness(fake, world, pos);
+        float delta = FakePlayerService.getBlockBreakDelta(world, automaton, state, pos);
         if (delta <= 0.0F) {
             return false;
         }

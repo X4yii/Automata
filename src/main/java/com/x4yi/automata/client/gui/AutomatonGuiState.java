@@ -179,6 +179,9 @@ public final class AutomatonGuiState {
                 }
             }
             chunkTickets = tag.getInteger("ChunkTickets");
+            if (tag.hasKey("MaxPathfindingThreads")) {
+                serverMaxPathfindingThreads = tag.getInteger("MaxPathfindingThreads");
+            }
             hasPath = tag.getBoolean("HasPath");
             decisionTrace.clear();
             decisionTrace.addAll(com.x4yi.automata.ai.DecisionTrace.readFromNbt(tag, "DecisionTrace"));
@@ -214,8 +217,14 @@ public final class AutomatonGuiState {
         return backpackSummary;
     }
 
+    private int serverMaxPathfindingThreads = -1;
+
     public int getChunkTickets() {
         return chunkTickets;
+    }
+
+    public int getServerMaxPathfindingThreads() {
+        return serverMaxPathfindingThreads;
     }
 
     public boolean hasPath() {

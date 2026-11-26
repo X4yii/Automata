@@ -62,6 +62,7 @@ public final class RangedCombatController {
         WeaponCombatProfile profile = WeaponCombatProfile.resolve(held);
 
         if (profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.THROWING_SKIRMISHER
+                && SpartanWeaponryCompat.isThrowableWeapon(held)
                 && SpartanWeaponryCompat.getRemainingThrowingAmmo(held) <= 0) {
             state.bowChargeStartTick = -1L;
             if (bot.isHandActive()) {
@@ -124,15 +125,16 @@ public final class RangedCombatController {
             applyArcherFlankPositioning(ctx, bot, target, state, distSq, now);
         }
 
-        boolean isCrossbow = profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.CROSSBOW_MARKSMAN;
+        boolean isCrossbow = SpartanWeaponryCompat.isCrossbow(held);
         boolean crossbowLoaded = isCrossbow && SpartanWeaponryCompat.isCrossbowLoaded(held);
         double projectileSpeed = isCrossbow
                 ? SpartanWeaponryCompat.getCrossbowBoltSpeed(held) * 3.0D
                 : 3.0D;
 
         EntityLivingBase aimTarget = target;
+        double shooterEyeY = bot.posY + Math.max(0.35D, bot.getEyeHeight() - 0.10D);
         float[] ballistic = computeBowAimAngles(
-                bot.posX, bot.posY + 1.52D, bot.posZ,
+                bot.posX, shooterEyeY, bot.posZ,
                 aimTarget.posX, aimTarget.posY + aimTarget.height * 0.55D, aimTarget.posZ,
                 aimTarget.motionX, aimTarget.onGround ? 0.0D : aimTarget.motionY, aimTarget.motionZ,
                 projectileSpeed);
@@ -142,10 +144,12 @@ public final class RangedCombatController {
         if (obstructed) {
             EntityLivingBase alt = findAlternativeClearBowTarget(ctx, bot, aimTarget);
             if (alt != null) {
+                ctx.getBlackboard().releaseTarget(bot.getEntityId(), target.getEntityId());
                 aimTarget = alt;
                 state.activeTargetId = alt.getEntityId();
+                distSq = bot.getDistanceSq(alt);
                 ballistic = computeBowAimAngles(
-                        bot.posX, bot.posY + 1.52D, bot.posZ,
+                        bot.posX, shooterEyeY, bot.posZ,
                         aimTarget.posX, aimTarget.posY + aimTarget.height * 0.55D, aimTarget.posZ,
                         aimTarget.motionX, aimTarget.onGround ? 0.0D : aimTarget.motionY, aimTarget.motionZ,
                         projectileSpeed);
@@ -206,25 +210,108 @@ public final class RangedCombatController {
                 state.bowChargeStartTick = -1L;
                 state.bowCooldownUntilTick = now + (crossbowLoaded ? (distSq < 81.0D ? 12L : 6L) : 4L);
             } else {
-                int ammoSlot = com.x4yi.automata.compat.ModdedWeaponCompat.findNoCubesAmmoSlot(bot, held);
-                if (ammoSlot == -3 || ammoSlot == -1 && !com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesSelfAmmo(held)
-                        && !com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesZeroAmmoWeapon(held)) {
-                    ammoSlot = profile.isRangedSkirmishStyle() ? -1 : findArrowSlot(bot);
-                }
-                if (ammoSlot != -2) {
+                int ammoSlot = RangedAmmoResolver.resolveAmmoSlotForShot(bot, held, profile);
+                if (ammoSlot != RangedAmmoResolver.AMMO_MISSING) {
                     FakePlayerService.releaseBowShot(
                             ctx.getWorld(), bot, bot.getInventory().getCombinedInventory(), ammoSlot, (int) chargeNeeded);
                 }
                 state.bowChargeStartTick = -1L;
                 long postShotCooldown = profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.BOOMERANG_SKIRMISHER
                         ? 10L
-                        : (com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesTickRangedWeapon(held)
+                        : ((com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesTickRangedWeapon(held)
+                                || RangedAmmoResolver.isBeamOverride(held))
                                 ? 4L
                                 : (distSq < 81.0D ? 14L : 6L));
                 state.bowCooldownUntilTick = now + postShotCooldown;
             }
             MeleeCombatController.tryContextualStrafeJump(ctx, bot, aimTarget, state);
         }
+    }
+
+    static boolean aimAndFireFromPosition(
+            AutomatonAIContext ctx,
+            EntityAutomaton bot,
+            EntityLivingBase target,
+            CombatJobSupport.CombatTacticsState state,
+            double distSq,
+            long now) {
+        ItemStack held = bot.getHeldItemMainhand();
+        WeaponCombatProfile profile = WeaponCombatProfile.resolve(held);
+        if (profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.THROWING_SKIRMISHER
+                && SpartanWeaponryCompat.isThrowableWeapon(held)
+                && SpartanWeaponryCompat.getRemainingThrowingAmmo(held) <= 0) {
+            CombatJobSupport.cancelBowDraw(ctx);
+            return false;
+        }
+        if (profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.BOOMERANG_SKIRMISHER
+                && (SpartanWeaponryCompat.getRemainingThrowingAmmo(held) <= 0
+                        || SpartanWeaponryCompat.hasBoomerangInFlight(bot))) {
+            CombatJobSupport.cancelBowDraw(ctx);
+            return false;
+        }
+        boolean isCrossbow = SpartanWeaponryCompat.isCrossbow(held);
+        boolean crossbowLoaded = isCrossbow && SpartanWeaponryCompat.isCrossbowLoaded(held);
+        double projectileSpeed = isCrossbow
+                ? SpartanWeaponryCompat.getCrossbowBoltSpeed(held) * 3.0D
+                : 3.0D;
+        double drag = bot.isInsideOfMaterial(net.minecraft.block.material.Material.WATER) ? 0.60D : 0.99D;
+        double shooterEyeY = bot.posY + Math.max(0.35D, bot.getEyeHeight() - 0.10D);
+        float[] ballistic = state.aerialAimScratch;
+        computeBowAimAngles(
+                bot.posX, shooterEyeY, bot.posZ,
+                target.posX, target.posY + target.height * 0.55D, target.posZ,
+                target.motionX, target.onGround ? 0.0D : target.motionY, target.motionZ,
+                projectileSpeed,
+                drag,
+                ballistic);
+        ctx.getMovement().snapLook(ballistic[0], ballistic[1]);
+
+        if (now < state.bowCooldownUntilTick) {
+            return true;
+        }
+        if (hasFriendlyInLineOfFire(ctx, bot, target)
+                || shouldHoldShotForCloseMeleeAlly(ctx, bot, target)
+                || !isBowArcClear(ctx.getWorld(), bot, target)) {
+            return true;
+        }
+        if (state.bowChargeStartTick < 0L) {
+            state.bowChargeStartTick = now;
+            bot.setActiveHand(EnumHand.MAIN_HAND);
+            return true;
+        }
+        long chargeNeeded = profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.BOW_MARKSMAN
+                ? (distSq < 36.0D ? 12L : BOW_CHARGE_TICKS)
+                : Math.max(6L, profile.getRangedChargeTicks());
+        if (isCrossbow) {
+            chargeNeeded = crossbowLoaded
+                    ? Math.max(2L, SpartanWeaponryCompat.getCrossbowAimTicks(held))
+                    : Math.max(10L, SpartanWeaponryCompat.getCrossbowReloadTicks(held));
+        }
+        if (now - state.bowChargeStartTick >= chargeNeeded) {
+            bot.resetActiveHand();
+            if (isCrossbow) {
+                int boltSlot = crossbowLoaded ? -1 : findBoltSlot(bot);
+                FakePlayerService.fireOrLoadCrossbow(
+                        ctx.getWorld(), bot, bot.getInventory().getCombinedInventory(), boltSlot, (int) chargeNeeded);
+                state.bowChargeStartTick = -1L;
+                state.bowCooldownUntilTick = now + (crossbowLoaded ? (distSq < 81.0D ? 12L : 6L) : 4L);
+            } else {
+                int ammoSlot = RangedAmmoResolver.resolveAmmoSlotForShot(bot, held, profile);
+                if (ammoSlot != RangedAmmoResolver.AMMO_MISSING) {
+                    FakePlayerService.releaseBowShot(
+                            ctx.getWorld(), bot, bot.getInventory().getCombinedInventory(), ammoSlot, (int) chargeNeeded);
+                }
+                state.bowChargeStartTick = -1L;
+                long postShotCooldown = profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.BOOMERANG_SKIRMISHER
+                        ? 10L
+                        : ((com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesTickRangedWeapon(held)
+                                || RangedAmmoResolver.isBeamOverride(held))
+                                ? 4L
+                                : (distSq < 81.0D ? 14L : 6L));
+                state.bowCooldownUntilTick = now + postShotCooldown;
+            }
+        }
+        return true;
     }
 
     private static void applyArcherFlankPositioning(
@@ -234,12 +321,17 @@ public final class RangedCombatController {
             CombatJobSupport.CombatTacticsState state,
             double distSq,
             long now) {
-        AxisAlignedBB meleeBox = target.getEntityBoundingBox().grow(5.5D);
+        List<EntityLivingBase> friendlies = ctx.getNearbyFriendlies(32.0D);
         double sumX = 0.0D;
         double sumZ = 0.0D;
         int meleeCount = 0;
-        for (EntityAutomaton ally : bot.world.getEntitiesWithinAABB(EntityAutomaton.class, meleeBox)) {
-            if (ally == bot || !ally.isEntityAlive() || ally.isDowned() || !bot.isAlliedWith(ally)) {
+        for (int i = 0, n = friendlies.size(); i < n; i++) {
+            EntityLivingBase entity = friendlies.get(i);
+            if (!(entity instanceof EntityAutomaton ally)
+                    || ally == bot
+                    || !ally.isEntityAlive()
+                    || ally.isDowned()
+                    || ally.getDistanceSq(target) > 36.0D) {
                 continue;
             }
             if (!(ally.getHeldItemMainhand().getItem() instanceof ItemBow)) {
@@ -276,8 +368,28 @@ public final class RangedCombatController {
             double targetX, double targetY, double targetZ,
             double velX, double velY, double velZ,
             double speed) {
+        float[] out = new float[2];
+        computeBowAimAngles(startX, startY, startZ, targetX, targetY, targetZ, velX, velY, velZ, speed, out);
+        return out;
+    }
+
+    static void computeBowAimAngles(
+            double startX, double startY, double startZ,
+            double targetX, double targetY, double targetZ,
+            double velX, double velY, double velZ,
+            double speed,
+            float[] outYawPitch) {
+        computeBowAimAngles(startX, startY, startZ, targetX, targetY, targetZ, velX, velY, velZ, speed, 0.99D, outYawPitch);
+    }
+
+    static void computeBowAimAngles(
+            double startX, double startY, double startZ,
+            double targetX, double targetY, double targetZ,
+            double velX, double velY, double velZ,
+            double speed,
+            double drag,
+            float[] outYawPitch) {
         double gravity = 0.05D;
-        double drag = 0.99D;
         double oneMinusDrag = 1.0D - drag;
         double dx0 = targetX - startX;
         double dy0 = targetY - startY;
@@ -312,13 +424,14 @@ public final class RangedCombatController {
         double dx = predX - startX;
         double dz = predZ - startZ;
 
-        float yaw = (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
-        float pitch = (float) (-(MathHelper.atan2(requiredVy, requiredVHoriz) * (180.0D / Math.PI)));
-        return new float[] {yaw, MathHelper.clamp(pitch, -85.0F, 85.0F)};
+        outYawPitch[0] = (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
+        outYawPitch[1] = MathHelper.clamp(
+                (float) (-(MathHelper.atan2(requiredVy, requiredVHoriz) * (180.0D / Math.PI))), -85.0F, 85.0F);
     }
 
-    private static boolean isBowArcClear(WorldServer world, EntityAutomaton bot, EntityLivingBase target) {
-        Vec3d start = new Vec3d(bot.posX, bot.posY + 1.52D, bot.posZ);
+    static boolean isBowArcClear(WorldServer world, EntityAutomaton bot, EntityLivingBase target) {
+        double eyeY = bot.posY + Math.max(0.35D, bot.getEyeHeight() - 0.10D);
+        Vec3d start = new Vec3d(bot.posX, eyeY, bot.posZ);
         Vec3d end = new Vec3d(target.posX, target.posY + target.height * 0.55D, target.posZ);
         double dist = start.distanceTo(end);
         double flightTicks = dist / (3.0D * 0.96D);
@@ -346,7 +459,7 @@ public final class RangedCombatController {
         return !MeleeCombatController.isStrafeDestinationSafe(ctx, ctx.getWorld(), behind, target);
     }
 
-    private static boolean hasFriendlyInLineOfFire(AutomatonAIContext ctx, EntityAutomaton bot, EntityLivingBase target) {
+    static boolean hasFriendlyInLineOfFire(AutomatonAIContext ctx, EntityAutomaton bot, EntityLivingBase target) {
         List<EntityLivingBase> friendlies = ctx.getNearbyFriendlies(32.0D);
         for (int i = 0, n = friendlies.size(); i < n; i++) {
             EntityLivingBase entity = friendlies.get(i);
@@ -367,7 +480,8 @@ public final class RangedCombatController {
                 double t = horizLenSq > 1.0E-6D
                         ? MathHelper.clamp(((entity.posX - bot.posX) * dx + (entity.posZ - bot.posZ) * dz) / horizLenSq, 0.0D, 1.0D)
                         : 0.0D;
-                double lineY = (bot.posY + 1.52D) + ((target.posY + target.height * 0.55D) - (bot.posY + 1.52D)) * t;
+                double eyeY = bot.posY + Math.max(0.35D, bot.getEyeHeight() - 0.10D);
+                double lineY = eyeY + ((target.posY + target.height * 0.55D) - eyeY) * t;
                 if (lineY >= entity.posY - 0.25D && lineY <= entity.posY + entity.height + 0.55D) {
                     return true;
                 }
@@ -377,7 +491,7 @@ public final class RangedCombatController {
     }
 
     @Nullable
-    private static EntityLivingBase findAlternativeClearBowTarget(
+    static EntityLivingBase findAlternativeClearBowTarget(
             AutomatonAIContext ctx,
             EntityAutomaton bot,
             EntityLivingBase blockedTarget) {
@@ -443,12 +557,13 @@ public final class RangedCombatController {
         if (target.getHealth() > 40.0F || AdaptiveThreatAnalyzer.isBossOrHighThreat(target)) {
             return false;
         }
-        for (EntityLivingBase entity : ctx.getNearbyLivingEntities(32.0D)) {
+        List<EntityLivingBase> friendlies = ctx.getNearbyFriendlies(32.0D);
+        for (int i = 0, n = friendlies.size(); i < n; i++) {
+            EntityLivingBase entity = friendlies.get(i);
             if (!(entity instanceof EntityAutomaton ally)
                     || ally == bot
                     || !ally.isEntityAlive()
-                    || ally.isDowned()
-                    || !bot.isAlliedWith(ally)) {
+                    || ally.isDowned()) {
                 continue;
             }
             if (ally.getHealthRatio() >= 0.45F && ally.getDistanceSq(target) <= 3.24D) {
@@ -481,12 +596,12 @@ public final class RangedCombatController {
     }
 
     public static boolean hasReadyRangedWeapon(EntityAutomaton bot) {
-        if (isReadyRangedItem(bot, bot.getHeldItemMainhand())) {
+        if (RangedAmmoResolver.isReadyRangedItem(bot, bot.getHeldItemMainhand())) {
             return true;
         }
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
-            if (isReadyRangedItem(bot, inv.getStackInSlot(i))) {
+            if (RangedAmmoResolver.isReadyRangedItem(bot, inv.getStackInSlot(i))) {
                 return true;
             }
         }
@@ -494,53 +609,26 @@ public final class RangedCombatController {
     }
 
     static boolean equipBowIfReady(EntityAutomaton bot) {
-        ItemStack current = bot.getHeldItemMainhand();
-        if (isReadyRangedItem(bot, current)) {
-            return true;
+        return RangedAmmoResolver.equipRangedIfReady(bot);
+    }
+
+    private static boolean isReadyRangedItem(EntityAutomaton bot, ItemStack stack) {
+        return RangedAmmoResolver.isReadyRangedItem(bot, stack);
+    }
+
+    static int findFuelSlot(EntityAutomaton bot, String fuelItemId) {
+        if (fuelItemId == null || fuelItemId.isEmpty()) {
+            return -1;
         }
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack stack = inv.getStackInSlot(i);
-            if (isReadyRangedItem(bot, stack)) {
-                ItemStack prev = current.copy();
-                ItemStack ranged = inv.extractItem(i, 1, false);
-                bot.setHeldItem(EnumHand.MAIN_HAND, ranged);
-                if (!prev.isEmpty()) {
-                    inv.insertItem(i, prev, false);
-                }
-                return true;
+            if (!stack.isEmpty() && stack.getItem().getRegistryName() != null
+                    && fuelItemId.equalsIgnoreCase(stack.getItem().getRegistryName().toString())) {
+                return i;
             }
         }
-        return false;
-    }
-
-    private static boolean isReadyRangedItem(EntityAutomaton bot, ItemStack stack) {
-        if (stack.isEmpty()) {
-            return false;
-        }
-        if (SpartanWeaponryCompat.isCrossbow(stack)) {
-            return SpartanWeaponryCompat.isCrossbowLoaded(stack) || findBoltSlot(bot) >= 0;
-        }
-        if (SpartanWeaponryCompat.isBoomerang(stack)) {
-            return true;
-        }
-        if (SpartanWeaponryCompat.isThrowableWeapon(stack)) {
-            return SpartanWeaponryCompat.getRemainingThrowingAmmo(stack) > 0;
-        }
-        if (com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesRangedItem(stack)) {
-            int slot = com.x4yi.automata.compat.ModdedWeaponCompat.findNoCubesAmmoSlot(bot, stack);
-            if (slot >= 0 || slot == -1) {
-                return true;
-            }
-            if (slot == -2) {
-                return false;
-            }
-            return findArrowSlot(bot) >= 0;
-        }
-        if (com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesZeroAmmoWeapon(stack)) {
-            return false;
-        }
-        return EquipmentSelector.isBowItem(stack) && findArrowSlot(bot) >= 0;
+        return -1;
     }
 
     static final long EXPLOSIVE_ARROW_WARN_COOLDOWN_TICKS = 1200L;

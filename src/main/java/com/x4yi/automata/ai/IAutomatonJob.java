@@ -17,10 +17,6 @@ public interface IAutomatonJob {
         return false;
     }
 
-    /**
-     * Copies up to {@code maxCount} planned packed block coordinates into {@code dest}
-     * without heap allocations, for debug visualization.
-     */
     default int copyPlannedBreakTargets(long[] dest, int maxCount) {
         return 0;
     }

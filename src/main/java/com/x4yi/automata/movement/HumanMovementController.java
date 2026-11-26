@@ -51,11 +51,18 @@ public class HumanMovementController {
     }
 
     public void clearPath() {
+        clearPath(true);
+    }
+
+    public void clearPath(boolean stopWingFlight) {
         pathController.clear();
         parkourController.reset();
         directSteerThisTick = false;
         directControlActive = false;
         directControlGraceTicks = 0;
+        if (stopWingFlight) {
+            automaton.getFlightController().setFlying(false);
+        }
         motorController.reset(automaton);
     }
 
@@ -176,23 +183,40 @@ public class HumanMovementController {
         double horizDistSq = dx * dx + dz * dz;
 
         byte currentAction = activePath.getAction(stepIdx);
-        boolean ascendingStep = dy > ASCEND_MAX_DY;
+        boolean waterSwimWaypoint = automaton.isInWater()
+                && !SwimController.isDryShoreStep(automaton.world, stepX, stepY, stepZ);
+        boolean ascendingStep = !waterSwimWaypoint && dy > ASCEND_MAX_DY;
+        boolean wingWaypoint = AerialWaypointExecutor.isWingAction(currentAction);
         boolean reachedWaypoint = currentAction == PathNodeAction.SPRINT_JUMP
                 ? parkourController.hasReachedLanding(automaton, horizDistSq, dy)
-                : (ascendingStep ? hasReachedAscendWaypoint(horizDistSq, dy)
-                        : horizDistSq <= WAYPOINT_REACH_SQ && Math.abs(dy) <= 1.2D);
+                : (wingWaypoint ? AerialWaypointExecutor.hasReachedWaypoint(horizDistSq, dy)
+                        : (waterSwimWaypoint ? hasReachedWaterWaypoint(horizDistSq, dy)
+                                : (ascendingStep ? hasReachedAscendWaypoint(horizDistSq, dy)
+                                        : horizDistSq <= WAYPOINT_REACH_SQ && Math.abs(dy) <= 1.2D)));
         if (!reachedWaypoint
-                && currentAction == PathNodeAction.WALK
                 && stepIdx + 1 < activePath.length()
-                && activePath.getAction(stepIdx + 1) == PathNodeAction.WALK) {
+                && activePath.getAction(stepIdx + 1) == currentAction) {
             long nextPacked = activePath.getStep(stepIdx + 1);
-            if (PackedPos.unpackY(nextPacked) == stepY) {
-                double nextDistSq = automaton.getDistanceSq(
-                        PackedPos.unpackX(nextPacked) + 0.5D,
-                        automaton.posY,
-                        PackedPos.unpackZ(nextPacked) + 0.5D);
-                if (nextDistSq < horizDistSq) {
-                    reachedWaypoint = true;
+            if (currentAction == PathNodeAction.WALK) {
+                if (PackedPos.unpackY(nextPacked) == stepY) {
+                    double nextDistSq = automaton.getDistanceSq(
+                            PackedPos.unpackX(nextPacked) + 0.5D,
+                            automaton.posY,
+                            PackedPos.unpackZ(nextPacked) + 0.5D);
+                    if (nextDistSq < horizDistSq) {
+                        reachedWaypoint = true;
+                    }
+                }
+            } else if (wingWaypoint) {
+                double curDist3DSq = horizDistSq + dy * dy;
+                if (curDist3DSq <= 16.0D) {
+                    double nextDist3DSq = automaton.getDistanceSq(
+                            PackedPos.unpackX(nextPacked) + 0.5D,
+                            PackedPos.unpackY(nextPacked),
+                            PackedPos.unpackZ(nextPacked) + 0.5D);
+                    if (nextDist3DSq < curDist3DSq) {
+                        reachedWaypoint = true;
+                    }
                 }
             }
         }
@@ -203,7 +227,7 @@ public class HumanMovementController {
             }
             pathController.advanceStep(automaton);
             if (!pathController.hasActivePath()) {
-                clearPath();
+                clearPath(true);
                 return;
             }
             stepIdx = pathController.getCurrentStepIndex();
@@ -223,16 +247,26 @@ public class HumanMovementController {
 
         placementService.tickCooldown();
         if (pathController.updateStuckTracker(automaton, currentAction, targetPacked)) {
-            parkourController.reset();
-            motorController.reset(automaton);
+            clearPath(true);
             return;
         }
         if ((automaton.ticksExisted % 5) == 0
                 && pathController.checkHorizonAndInvalidateIfBlocked(automaton.world, 3, targetPacked)) {
-            parkourController.reset();
-            motorController.reset(automaton);
+            clearPath(true);
             return;
         }
+
+        if (AerialWaypointExecutor.isWingAction(currentAction)) {
+            if (currentAction == PathNodeAction.FLY
+                    && !com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(automaton)) {
+                automaton.getFlightController().armGlideDescent();
+                clearPath(false);
+                return;
+            }
+            AerialWaypointExecutor.execute(automaton, activePath, stepIdx, currentAction, motorController);
+            return;
+        }
+        automaton.getFlightController().setFlying(false);
 
         bridgeSneakRequested = false;
         if (!handleTerrainModificationStep(activePath, stepIdx, currentAction, stepX, stepY, stepZ)) {
@@ -263,6 +297,20 @@ public class HumanMovementController {
                 : Math.min(stepIdx + 2, activePath.length() - 1);
         long lookPacked = activePath.getStep(lookIdx);
         boolean fastPace = urgent || pace == MovementPace.FAST || needsStepJump;
+        boolean miningActive = isMiningActive();
+        boolean canSprint = automaton.getHunger() > MIN_SPRINT_HUNGER;
+        com.x4yi.automata.ai.AutomatonAIContext aiCtx =
+                automaton.getBrain() != null ? automaton.getBrain().getContext() : null;
+
+        if (automaton.isInWater()) {
+            motorController.applySneakState(automaton, false);
+            SwimController.tickWaterNavigation(
+                    automaton, this, motorController, placementService,
+                    stepX, stepY, stepZ, steerX, steerZ, targetY,
+                    miningActive, canSprint, pathController.getStuckTicks(), aiCtx);
+            return;
+        }
+
         if (actionLookLockTicks <= 0) {
             CameraController.lookSmoothlyAt(
                     automaton,
@@ -293,28 +341,20 @@ public class HumanMovementController {
             return;
         }
 
-        boolean miningActive = isMiningActive();
         boolean standingOnFarmland = MotorController.isStandingOnFarmland(automaton);
-        boolean canSprint = automaton.getHunger() > MIN_SPRINT_HUNGER;
         boolean parkourNeedsSprint = currentAction == PathNodeAction.SPRINT_JUMP && horizDist >= 2.6D;
         boolean shouldSprint = !miningActive && canSprint && !standingOnFarmland
                 && (fastPace || parkourNeedsSprint || horizDistSq > 256.0D);
         automaton.setSprinting(shouldSprint);
-        com.x4yi.automata.ai.AutomatonAIContext aiCtx =
-                automaton.getBrain() != null ? automaton.getBrain().getContext() : null;
         motorController.applyDirectionalMovement(automaton, steerX, steerZ, aiCtx);
 
-        if (currentAction == PathNodeAction.SPRINT_JUMP && !automaton.onGround && !automaton.isInWater()) {
+        if (currentAction == PathNodeAction.SPRINT_JUMP && !automaton.onGround) {
             parkourController.applyAirControl(automaton, dx, dy, dz, horizDist, canSprint);
         }
 
         motorController.applySneakState(automaton, MotorController.resolveSneakState(bridgeSneakRequested, false, false));
 
-        if (automaton.isInWater()) {
-            SwimController.tickWaterNavigation(
-                    automaton, this, placementService, stepX, stepY, stepZ, targetY,
-                    miningActive, canSprint, pathController.getStuckTicks());
-        } else if (automaton.onGround && !miningActive) {
+        if (automaton.onGround && !miningActive) {
             if (currentAction == PathNodeAction.PILLAR_UP) {
                 automaton.getJumpHelper().setJumping();
             } else if (currentAction == PathNodeAction.JUMP
@@ -373,6 +413,10 @@ public class HumanMovementController {
                 MathHelper.floor(automaton.posZ + (dz / len) * 0.85D));
         return CellClassifier.isPassable(automaton.world, aheadHead)
                 && CellClassifier.isPassable(automaton.world, aheadHead.up());
+    }
+
+    static boolean hasReachedWaterWaypoint(double horizDistSq, double dy) {
+        return horizDistSq <= WAYPOINT_REACH_SQ && dy >= -1.2D && dy <= 1.35D;
     }
 
     static boolean hasReachedAscendWaypoint(double horizDistSq, double dy) {

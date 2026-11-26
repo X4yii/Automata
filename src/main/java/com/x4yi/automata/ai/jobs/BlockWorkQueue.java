@@ -108,9 +108,6 @@ public final class BlockWorkQueue {
         return false;
     }
 
-    /**
-     * Copies up to {@code maxCount} queued packed positions in FIFO order without mutating the queue.
-     */
     public int copyTo(long[] dest, int offset, int maxCount) {
         int s = Math.max(0, Math.min(this.size, buffer.length));
         int h = Math.floorMod(this.head, buffer.length);

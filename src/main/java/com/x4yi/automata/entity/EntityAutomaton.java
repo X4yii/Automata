@@ -94,23 +94,28 @@ public class EntityAutomaton extends EntityCreature {
             EntityDataManager.createKey(EntityAutomaton.class, DataSerializers.FLOAT);
     private static final DataParameter<Byte> NEEDED_TOOL =
             EntityDataManager.createKey(EntityAutomaton.class, DataSerializers.BYTE);
+    private static final DataParameter<Boolean> FLIGHT_ACTIVE =
+            EntityDataManager.createKey(EntityAutomaton.class, DataSerializers.BOOLEAN);
+    private static final DataParameter<Boolean> FLIGHT_HOVER =
+            EntityDataManager.createKey(EntityAutomaton.class, DataSerializers.BOOLEAN);
+    private static final DataParameter<ItemStack> FLIGHT_ITEM =
+            EntityDataManager.createKey(EntityAutomaton.class, DataSerializers.ITEM_STACK);
 
-    private final AutomatonInventory inventory = new AutomatonInventory();
+    private final AutomatonInventory inventory = new AutomatonInventory(this);
     private final AutomatonChunkLoader chunkLoader = new AutomatonChunkLoader(this);
     private final HumanMovementController movementController = new HumanMovementController(this);
-    private final com.x4yi.automata.movement.WingFlightController wingFlightController =
-            new com.x4yi.automata.movement.WingFlightController();
+    private final com.x4yi.automata.movement.FlightController flightController =
+            new com.x4yi.automata.movement.FlightController();
     private final AutomatonTaskConfig taskConfig = new AutomatonTaskConfig();
     private final AutomatonBrain brain = new AutomatonBrain(this);
+    private final AutomatonEatingController eatingController = new AutomatonEatingController();
 
     private boolean forceTerminating;
     private int hungerTickCounter;
     private int ticksSinceLastAttack = 20;
     private int reviveGraceUntilTick = -1;
-    private int eatingTicksRemaining;
     private long activeThrownProjectileUntilTick;
-    private ItemStack eatingItemStack = ItemStack.EMPTY;
-    private ItemStack savedMainhandBeforeEat = ItemStack.EMPTY;
+    private long lastOffhandThreatTick = Long.MIN_VALUE;
 
     public EntityAutomaton(World worldIn) {
         super(worldIn);
@@ -119,7 +124,10 @@ public class EntityAutomaton extends EntityCreature {
         this.moveHelper = new EntityMoveHelper(this) {
             @Override
             public void onUpdateMoveHelper() {
-                if (movementController.hasActivePath() || movementController.isDirectControlActive()) {
+                if (movementController.hasActivePath()
+                        || movementController.isDirectControlActive()
+                        || isFlightActive()
+                        || flightController.isFlightOrGlideActive()) {
                     action = Action.WAIT;
                     return;
                 }
@@ -173,6 +181,27 @@ public class EntityAutomaton extends EntityCreature {
 
     private float swimAnimation;
     private float prevSwimAnimation;
+    private boolean surfacingForAir;
+    private boolean changingDimension;
+    private boolean inventoryDropped;
+    private long lastAquaticCombatTick = Long.MIN_VALUE;
+
+    public boolean isSurfacingForAir() {
+        return surfacingForAir;
+    }
+
+    public void setSurfacingForAir(boolean surfacingForAir) {
+        this.surfacingForAir = surfacingForAir;
+    }
+
+    public void markAquaticCombatTick(long worldTick) {
+        this.lastAquaticCombatTick = worldTick;
+    }
+
+    public boolean isInActiveAquaticCombat() {
+        return world != null && lastAquaticCombatTick != Long.MIN_VALUE
+                && (world.getTotalWorldTime() - lastAquaticCombatTick) <= 4L;
+    }
 
     @Override
     public float getEyeHeight() {
@@ -201,23 +230,81 @@ public class EntityAutomaton extends EntityCreature {
         return MathHelper.clamp(current + (swimming ? 0.09F : -0.09F), 0.0F, 1.0F);
     }
 
+    private int maxObservedAir = com.x4yi.automata.movement.AquaticMotionPolicy.DEFAULT_MAX_AIR;
+    private long cachedWaterColTick = Long.MIN_VALUE;
+    private int cachedWaterColX = Integer.MIN_VALUE;
+    private int cachedWaterColY = Integer.MIN_VALUE;
+    private int cachedWaterColZ = Integer.MIN_VALUE;
+    @Nullable
+    private com.x4yi.automata.movement.AquaticMotionPolicy.WaterColumnInfo cachedWaterColumn;
+    @Nullable
+    private BlockPos cachedAirEscapeSpot;
+    private long cachedAirEscapeTick = Long.MIN_VALUE;
+
+    public int getMaxObservedAir() {
+        int current = getAir();
+        if (current > maxObservedAir) {
+            maxObservedAir = current;
+        }
+        return maxObservedAir;
+    }
+
+    public com.x4yi.automata.movement.AquaticMotionPolicy.WaterColumnInfo getCachedWaterColumn() {
+        long now = world != null ? world.getTotalWorldTime() : 0L;
+        int bx = MathHelper.floor(posX);
+        int by = MathHelper.floor(posY);
+        int bz = MathHelper.floor(posZ);
+        if (cachedWaterColumn != null
+                && cachedWaterColTick == now
+                && cachedWaterColX == bx
+                && cachedWaterColY == by
+                && cachedWaterColZ == bz) {
+            return cachedWaterColumn;
+        }
+        com.x4yi.automata.movement.AquaticMotionPolicy.WaterColumnInfo sampled =
+                com.x4yi.automata.movement.AquaticMotionPolicy.sampleWaterColumn(world, posX, posY, posZ, getEyeHeight());
+        cachedWaterColumn = sampled;
+        cachedWaterColTick = now;
+        cachedWaterColX = bx;
+        cachedWaterColY = by;
+        cachedWaterColZ = bz;
+        return sampled;
+    }
+
+    @Nullable
+    public BlockPos getCachedAirEscapeSpot(long now, long ttlTicks) {
+        if (cachedAirEscapeSpot != null && cachedAirEscapeTick != Long.MIN_VALUE && (now - cachedAirEscapeTick) < ttlTicks) {
+            return cachedAirEscapeSpot;
+        }
+        return null;
+    }
+
+    public void cacheAirEscapeSpot(@Nullable BlockPos pos, long now) {
+        this.cachedAirEscapeSpot = pos == null ? null : pos.toImmutable();
+        this.cachedAirEscapeTick = now;
+    }
+
     public boolean canStandUpFromSwim() {
         if (world == null) {
             return true;
         }
+        double halfW = Math.max(0.1D, STANDING_WIDTH * 0.5D - 1.0E-4D);
         AxisAlignedBB standingBox = new AxisAlignedBB(
-                posX - (STANDING_WIDTH * 0.5D),
+                posX - halfW,
                 posY,
-                posZ - (STANDING_WIDTH * 0.5D),
-                posX + (STANDING_WIDTH * 0.5D),
+                posZ - halfW,
+                posX + halfW,
                 posY + STANDING_HEIGHT,
-                posZ + (STANDING_WIDTH * 0.5D));
+                posZ + halfW);
         return world.getCollisionBoxes(this, standingBox).isEmpty();
     }
 
-    protected boolean hasUnderwaterObjective() {
+    public boolean hasUnderwaterObjective() {
         if (brain == null || world == null) {
             return false;
+        }
+        if (isInActiveAquaticCombat()) {
+            return true;
         }
         BlockPos goal = brain.getContext().getActiveGoal();
         if (goal != null && (goal.getY() < posY - 0.3D
@@ -235,37 +322,46 @@ public class EntityAutomaton extends EntityCreature {
         return false;
     }
 
-    private static final boolean AQUA_ACROBATICS_LOADED = resolveAquaAcrobaticsLoaded();
-
-    private static boolean resolveAquaAcrobaticsLoaded() {
-        try {
-            return net.minecraftforge.fml.common.Loader.isModLoaded("aquaacrobatics");
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     public static boolean isAquaAcrobaticsLoaded() {
-        return AQUA_ACROBATICS_LOADED;
+        return com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded();
     }
 
     protected void updateSwimming() {
-        if (!AQUA_ACROBATICS_LOADED) {
+        if (world == null || world.isRemote) {
+            updatePoseHitbox(isDowned());
+            return;
+        }
+        boolean miningActive = brain != null && brain.getContext().getMiningController().isMining();
+        com.x4yi.automata.movement.SwimController.updateAirHysteresis(this, miningActive);
+        boolean aquaLoaded = com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded();
+        if (!aquaLoaded) {
             if (isSwimming()) {
                 setSwimming(false);
             }
             updatePoseHitbox(isDowned());
             return;
         }
-        boolean shouldSwim;
-        boolean swimDesired = isSprinting() || hasUnderwaterObjective();
-        if (isDowned() || isRiding()) {
-            shouldSwim = false;
-        } else if (isSwimming()) {
-            shouldSwim = (swimDesired && isInWater()) || !canStandUpFromSwim();
-        } else {
-            shouldSwim = swimDesired && isInWater();
+        double waterDepth = 0.0D;
+        boolean hasCeilingAbove = false;
+        if (isInWater()) {
+            com.x4yi.automata.movement.AquaticMotionPolicy.WaterColumnInfo col = getCachedWaterColumn();
+            waterDepth = col.depth();
+            hasCeilingAbove = col.hasCeilingAbove();
         }
+        boolean swimDesired = isSprinting() || hasUnderwaterObjective();
+        boolean shouldSwim = com.x4yi.automata.movement.AquaticMotionPolicy.shouldSwimPose(
+                true,
+                isSwimming(),
+                isInWater(),
+                isInsideOfMaterial(Material.WATER),
+                waterDepth,
+                swimDesired,
+                surfacingForAir,
+                hasCeilingAbove,
+                canStandUpFromSwim(),
+                isDowned(),
+                isRiding(),
+                isFlightActive());
         if (shouldSwim != isSwimming()) {
             setSwimming(shouldSwim);
         }
@@ -282,12 +378,15 @@ public class EntityAutomaton extends EntityCreature {
         dataManager.register(HUNGER, MAX_HUNGER);
         dataManager.register(SATURATION, 5.0F);
         dataManager.register(NEEDED_TOOL, NEEDED_TOOL_NONE);
+        dataManager.register(FLIGHT_ACTIVE, false);
+        dataManager.register(FLIGHT_HOVER, false);
+        dataManager.register(FLIGHT_ITEM, ItemStack.EMPTY);
     }
 
     @Override
     public void notifyDataManagerChange(DataParameter<?> key) {
         super.notifyDataManagerChange(key);
-        if (DOWNED.equals(key)) {
+        if (DOWNED.equals(key) || FLAGS.equals(key)) {
             updatePoseHitbox(isDowned());
         }
     }
@@ -330,30 +429,31 @@ public class EntityAutomaton extends EntityCreature {
         tasks.addTask(0, new EntityAISwimming(this) {
             @Override
             public boolean shouldExecute() {
-                if (AQUA_ACROBATICS_LOADED && getAir() >= 120 && (isSwimming() || hasUnderwaterObjective())) {
-                    return false;
-                }
-                if (brain != null && brain.getContext().getMiningController().isMining() && getAir() >= 60) {
-                    return false;
-                }
-                return super.shouldExecute();
+                return com.x4yi.automata.movement.SwimController.shouldUseVanillaFloatAI(EntityAutomaton.this)
+                        && super.shouldExecute();
             }
 
             @Override
             public boolean shouldContinueExecuting() {
-                if (AQUA_ACROBATICS_LOADED && getAir() >= 120 && (isSwimming() || hasUnderwaterObjective())) {
-                    return false;
-                }
-                if (brain != null && brain.getContext().getMiningController().isMining() && getAir() >= 60) {
-                    return false;
-                }
-                return super.shouldContinueExecuting();
+                return com.x4yi.automata.movement.SwimController.shouldUseVanillaFloatAI(EntityAutomaton.this)
+                        && super.shouldContinueExecuting();
             }
         });
         tasks.addTask(5, new EntityAIWanderAvoidWater(this, 0.8D) {
             @Override
             public boolean shouldExecute() {
-                return getOwnerUuid() == null && super.shouldExecute();
+                return getOwnerUuid() == null
+                        && onGround
+                        && !isFlightActive()
+                        && !flightController.isFlightOrGlideActive()
+                        && super.shouldExecute();
+            }
+
+            @Override
+            public boolean shouldContinueExecuting() {
+                return !isFlightActive()
+                        && !flightController.isFlightOrGlideActive()
+                        && super.shouldContinueExecuting();
             }
         });
         tasks.addTask(6, new EntityAIWatchClosest(this, EntityPlayer.class, 8.0F) {
@@ -382,6 +482,9 @@ public class EntityAutomaton extends EntityCreature {
 
     private boolean canIdleLook() {
         return !isDowned()
+                && onGround
+                && !isFlightActive()
+                && !flightController.isFlightOrGlideActive()
                 && AutomatonBuiltInJobs.IDLE.equals(taskConfig.getJobId())
                 && !getMovementController().hasActivePath()
                 && !brain.getContext().getMiningController().isMining();
@@ -427,7 +530,12 @@ public class EntityAutomaton extends EntityCreature {
     }
 
     public void setSkinName(@Nullable String skinName) {
-        dataManager.set(SKIN_NAME, skinName == null ? "" : skinName.trim());
+        if (skinName == null) {
+            dataManager.set(SKIN_NAME, "");
+            return;
+        }
+        String trimmed = skinName.trim();
+        dataManager.set(SKIN_NAME, trimmed.length() > 64 ? trimmed.substring(0, 64) : trimmed);
     }
 
     public static String normalizeAutomatonName(@Nullable String rawName) {
@@ -474,6 +582,24 @@ public class EntityAutomaton extends EntityCreature {
         dataManager.set(SATURATION, Math.max(0.0F, Math.min(getHunger(), saturation)));
     }
 
+    private float foodExhaustionLevel;
+
+    public void addExhaustion(float exhaustion) {
+        if (exhaustion <= 0.0F || world == null || world.isRemote) {
+            return;
+        }
+        foodExhaustionLevel = Math.min(foodExhaustionLevel + exhaustion, 40.0F);
+        while (foodExhaustionLevel >= 4.0F) {
+            foodExhaustionLevel -= 4.0F;
+            float sat = getSaturation();
+            if (sat > 0.0F) {
+                setSaturation(sat - 1.0F);
+            } else if (getHunger() > 0.0F) {
+                setHunger(getHunger() - 1.0F);
+            }
+        }
+    }
+
     public AutomatonInventory getInventory() {
         return inventory;
     }
@@ -486,8 +612,66 @@ public class EntityAutomaton extends EntityCreature {
         return movementController;
     }
 
-    public com.x4yi.automata.movement.WingFlightController getWingFlightController() {
-        return wingFlightController;
+    public com.x4yi.automata.movement.FlightController getFlightController() {
+        return flightController;
+    }
+
+    public boolean isFlightActive() {
+        return dataManager.get(FLIGHT_ACTIVE);
+    }
+
+    public void setFlightActive(boolean flying) {
+        if (dataManager.get(FLIGHT_ACTIVE) != flying) {
+            dataManager.set(FLIGHT_ACTIVE, flying);
+        }
+    }
+
+    public boolean isHoverFlightActive() {
+        return dataManager.get(FLIGHT_HOVER);
+    }
+
+    public void setHoverFlightActive(boolean hover) {
+        if (dataManager.get(FLIGHT_HOVER) != hover) {
+            dataManager.set(FLIGHT_HOVER, hover);
+        }
+    }
+
+    public ItemStack getEquippedFlightStack() {
+        return dataManager.get(FLIGHT_ITEM);
+    }
+
+    public void setEquippedFlightStack(ItemStack stack) {
+        ItemStack next = stack == null ? ItemStack.EMPTY : stack;
+        ItemStack cur = dataManager.get(FLIGHT_ITEM);
+        if (!ItemStack.areItemStacksEqual(cur, next)) {
+            dataManager.set(FLIGHT_ITEM, next.isEmpty() ? ItemStack.EMPTY : next.copy());
+        }
+    }
+
+    public long getLastOffhandThreatTick() {
+        return lastOffhandThreatTick;
+    }
+
+    public void setLastOffhandThreatTick(long tick) {
+        this.lastOffhandThreatTick = tick;
+    }
+
+    public void resetLastOffhandThreatTick() {
+        this.lastOffhandThreatTick = Long.MIN_VALUE;
+    }
+
+    private int prevWingFlyTime;
+    private int wingFlyTime;
+
+    public float getWingFlyingAmount(float partialTicks) {
+        float t = (prevWingFlyTime + (wingFlyTime - prevWingFlyTime) * partialTicks) / 20.0F;
+        if (t <= 0.0F) {
+            return 0.0F;
+        }
+        if (t >= 1.0F) {
+            return 1.0F;
+        }
+        return t * t * (3.0F - 2.0F * t);
     }
 
     public AutomatonTaskConfig getTaskConfig() {
@@ -542,12 +726,11 @@ public class EntityAutomaton extends EntityCreature {
         if (stack.isEmpty()) {
             return 0;
         }
-        int duration = stack.getMaxItemUseDuration();
-        return duration > 0 ? duration : 32;
+        return AutomatonEatingController.computeEatDurationTicks(stack);
     }
 
     public boolean isEating() {
-        return eatingTicksRemaining > 0 && !eatingItemStack.isEmpty();
+        return eatingController.isEating();
     }
 
     public void markThrownProjectileActive(long untilTick) {
@@ -566,7 +749,7 @@ public class EntityAutomaton extends EntityCreature {
 
     @Override
     protected void onItemUseFinish() {
-        if (eatingTicksRemaining > 0) {
+        if (eatingController.isEating()) {
             return;
         }
         super.onItemUseFinish();
@@ -587,6 +770,9 @@ public class EntityAutomaton extends EntityCreature {
         super.updateAITasks();
         if (!world.isRemote && !isDowned()) {
             brain.tickServer();
+            flightController.tickServer(this);
+            updateSwimming();
+            com.x4yi.automata.movement.SwimController.tickIdleSurfaceBreathing(this);
         }
     }
 
@@ -598,23 +784,42 @@ public class EntityAutomaton extends EntityCreature {
         try {
             updateArmSwingProgress();
         prevSwimAnimation = swimAnimation;
+        prevWingFlyTime = wingFlyTime;
+        boolean visuallyFlying = isFlightActive() && !isRiding();
+        wingFlyTime = visuallyFlying ? Math.min(20, wingFlyTime + 1) : Math.max(0, wingFlyTime - 1);
         if (isDowned()) {
             motionX = 0.0D;
             motionZ = 0.0D;
             setSprinting(false);
             setSwimming(false);
+            swimAnimation = 0.0F;
+            prevSwimAnimation = 0.0F;
             getNavigator().clearPath();
             setAttackTarget(null);
+            updatePoseHitbox(true);
+        } else if (isRiding()) {
+            swimAnimation = 0.0F;
+            prevSwimAnimation = 0.0F;
+            if (world.isRemote) {
+                updatePoseHitbox(false);
+            }
+        } else {
+            if (world.isRemote) {
+                updatePoseHitbox(false);
+            }
+            swimAnimation = stepSwimAnimation(swimAnimation, isSwimming());
         }
-        updateSwimming();
-        swimAnimation = stepSwimAnimation(swimAnimation, isSwimming());
         super.onLivingUpdate();
 
         if (!world.isRemote) {
             if (ticksSinceLastAttack < 200) {
                 ticksSinceLastAttack++;
             }
-            if (isDowned() || ticksExisted % 20 == 0) {
+            if (isDowned()
+                    || ticksExisted % 20 == 0
+                    || (com.x4yi.automata.compat.SrpCompat.isSrpLoaded()
+                            && AutomataConfig.cothImmune
+                            && getEntityData().hasKey(com.x4yi.automata.compat.SrpCompat.SRP_COTH_IMMUNITY_TAG))) {
                 com.x4yi.automata.compat.SrpCompat.enforceTickImmunity(this);
             }
             if (!isDowned()) {
@@ -628,7 +833,9 @@ public class EntityAutomaton extends EntityCreature {
                 }
                 if (world instanceof WorldServer worldServer) {
                     com.x4yi.automata.compat.ModCompatBridge.tickEntityCompat(this, worldServer);
-                    wingFlightController.tickServer(this);
+                }
+                if (ticksExisted % 40 == 0) {
+                    inventory.tryFlushOverflowToMain();
                 }
                 tickHungerAndHealing();
                 if (getOwnerUuid() != null) {
@@ -638,6 +845,9 @@ public class EntityAutomaton extends EntityCreature {
                 cancelEating();
                 brain.getContext().stopNavigation();
                 brain.getContext().resetMining();
+                if (ticksExisted <= 2 || ticksExisted % 20 == 0) {
+                    flightController.syncEquippedFlightStack(this);
+                }
                 if (ticksExisted % 5 == 0) {
                     clearHostileAggroOnSelf();
                 }
@@ -754,51 +964,15 @@ public class EntityAutomaton extends EntityCreature {
     }
 
     private void startEating(ItemStack foodStack) {
-        savedMainhandBeforeEat = getHeldItemMainhand().copy();
-        eatingItemStack = foodStack;
-        eatingTicksRemaining = computeEatDurationTicks(foodStack);
-        setHeldItem(EnumHand.MAIN_HAND, foodStack.copy());
-        setActiveHand(EnumHand.MAIN_HAND);
+        eatingController.startEating(this, foodStack);
     }
 
     private void tickActiveEating(WorldServer worldServer) {
-        if (!isHandActive()) {
-            setActiveHand(EnumHand.MAIN_HAND);
-        }
-        if (eatingTicksRemaining % 4 == 0) {
-            playSound(SoundEvents.ENTITY_GENERIC_EAT, 0.5F, 0.9F + rand.nextFloat() * 0.2F);
-        }
-        eatingTicksRemaining--;
-        if (eatingTicksRemaining > 0) {
-            return;
-        }
-        resetActiveHand();
-        ItemStack leftover = FakePlayerService.consumeFoodLikePlayer(worldServer, this, eatingItemStack);
-        setHeldItem(EnumHand.MAIN_HAND, savedMainhandBeforeEat);
-        savedMainhandBeforeEat = ItemStack.EMPTY;
-        eatingItemStack = ItemStack.EMPTY;
-        if (!leftover.isEmpty()) {
-            ItemStack rem = ItemHandlerHelper.insertItemStacked(inventory.getCombinedInventory(), leftover, false);
-            if (!rem.isEmpty()) {
-                entityDropItem(rem, 0.0F);
-            }
-        }
-        playSound(SoundEvents.ENTITY_PLAYER_BURP, 0.5F, 0.9F + rand.nextFloat() * 0.1F);
+        eatingController.tick(this, worldServer);
     }
 
     public void cancelEating() {
-        if (!isEating()) {
-            return;
-        }
-        resetActiveHand();
-        setHeldItem(EnumHand.MAIN_HAND, savedMainhandBeforeEat);
-        ItemStack rem = ItemHandlerHelper.insertItemStacked(inventory.getCombinedInventory(), eatingItemStack, false);
-        if (!rem.isEmpty()) {
-            entityDropItem(rem, 0.0F);
-        }
-        savedMainhandBeforeEat = ItemStack.EMPTY;
-        eatingItemStack = ItemStack.EMPTY;
-        eatingTicksRemaining = 0;
+        eatingController.cancel(this);
     }
 
     @Override
@@ -881,6 +1055,12 @@ public class EntityAutomaton extends EntityCreature {
         if (forceTerminating) {
             return super.attackEntityFrom(source, amount);
         }
+        if (source == DamageSource.OUT_OF_WORLD && (amount >= Float.MAX_VALUE || posY < -64.0D)) {
+            if (!world.isRemote) {
+                forceTerminate(source);
+            }
+            return true;
+        }
         if (source.getTrueSource() instanceof net.minecraftforge.common.util.FakePlayer fake
                 && FakePlayerService.isAutomataFakePlayer(fake)) {
             return false;
@@ -893,6 +1073,12 @@ public class EntityAutomaton extends EntityCreature {
                 && com.x4yi.automata.compat.SrpCompat.isSrpLoaded()
                 && com.x4yi.automata.compat.SrpCompat.hasAnyAdaptiveArmor(this)) {
             amount = FakePlayerService.processSrpArmorAdaptation(ws, this, source, amount);
+            if (amount <= 0.0F) {
+                return false;
+            }
+        }
+        if (!world.isRemote && world instanceof WorldServer ws) {
+            amount = com.x4yi.automata.compat.BaublesCompat.forwardHurtToBaubles(ws, this, source, amount);
             if (amount <= 0.0F) {
                 return false;
             }
@@ -922,10 +1108,18 @@ public class EntityAutomaton extends EntityCreature {
         extinguish();
         setSprinting(false);
         setSwimming(false);
+        flightController.resetAll();
+        setFlightActive(false);
+        setHoverFlightActive(false);
+        wingFlyTime = 0;
+        prevWingFlyTime = 0;
         getNavigator().clearPath();
         setAttackTarget(null);
         setRevengeTarget(null);
         chunkLoader.releaseAll();
+        if (!world.isRemote) {
+            brain.getContext().getBlackboard().purgeBot(getEntityId());
+        }
         com.x4yi.automata.compat.SrpCompat.enforceTickImmunity(this);
         clearHostileAggroOnSelf();
     }
@@ -956,6 +1150,11 @@ public class EntityAutomaton extends EntityCreature {
             return;
         }
         dataManager.set(DOWNED, false);
+        if (!world.isRemote
+                && com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded()
+                && !canStandUpFromSwim()) {
+            setSwimming(true);
+        }
         updatePoseHitbox(false);
         float targetHealth = Math.max(2.0F, getMaxHealth() * Math.max(0.1F, Math.min(1.0F, healthFraction)));
         setHealth(targetHealth);
@@ -995,7 +1194,25 @@ public class EntityAutomaton extends EntityCreature {
         super.onDeath(cause);
     }
 
+    @Override
+    public boolean isPotionApplicable(net.minecraft.potion.PotionEffect potioneffectIn) {
+        if (potioneffectIn != null
+                && AutomataConfig.cothImmune
+                && com.x4yi.automata.compat.SrpCompat.isSrpLoaded()
+                && com.x4yi.automata.compat.SrpCompat.isCothPotion(potioneffectIn.getPotion())) {
+            return false;
+        }
+        return super.isPotionApplicable(potioneffectIn);
+    }
+
     private void dropInventoryContents() {
+        if (inventoryDropped) {
+            return;
+        }
+        inventoryDropped = true;
+        if (isEating()) {
+            cancelEating();
+        }
         for (EntityEquipmentSlot slot : EntityEquipmentSlot.values()) {
             ItemStack equipped = getItemStackFromSlot(slot);
             if (!equipped.isEmpty()) {
@@ -1016,6 +1233,25 @@ public class EntityAutomaton extends EntityCreature {
             entityDropItem(backpack, 0.0F);
             inventory.getBackpackSlot().setStackInSlot(0, ItemStack.EMPTY);
         }
+        IItemHandlerModifiable baubles = inventory.getBaublesInventory();
+        for (int i = 0; i < baubles.getSlots(); i++) {
+            ItemStack stack = baubles.getStackInSlot(i);
+            if (!stack.isEmpty()) {
+                ItemStack copy = stack.copy();
+                inventory.setBaubleSlotSilent(i, ItemStack.EMPTY);
+                entityDropItem(copy, 0.0F);
+            }
+        }
+        for (ItemStack unloadedBauble : inventory.drainUnloadedBaublesForDrop()) {
+            if (!unloadedBauble.isEmpty()) {
+                entityDropItem(unloadedBauble, 0.0F);
+            }
+        }
+        for (ItemStack overflow : inventory.drainPreservedOverflowItems()) {
+            if (!overflow.isEmpty()) {
+                entityDropItem(overflow, 0.0F);
+            }
+        }
     }
 
     @Override
@@ -1023,12 +1259,26 @@ public class EntityAutomaton extends EntityCreature {
     public net.minecraft.entity.Entity changeDimension(
             int dimensionIn,
             net.minecraftforge.common.util.ITeleporter teleporter) {
-        cleanupServerState();
-        return super.changeDimension(dimensionIn, teleporter);
+        changingDimension = true;
+        try {
+            cancelEating();
+            cleanupServerState();
+            return super.changeDimension(dimensionIn, teleporter);
+        } finally {
+            changingDimension = false;
+        }
     }
 
     @Override
     public void setDead() {
+        if (!world.isRemote
+                && !isDead
+                && !changingDimension
+                && !forceTerminating
+                && !inventoryDropped
+                && com.x4yi.automata.compat.SrpCompat.isSrpConversionRemoval(this)) {
+            dropInventoryContents();
+        }
         cleanupServerState();
         super.setDead();
     }
@@ -1040,11 +1290,15 @@ public class EntityAutomaton extends EntityCreature {
     }
 
     private void cleanupServerState() {
+        resetLastOffhandThreatTick();
+        flightController.resetAll();
+        setFlightActive(false);
+        setHoverFlightActive(false);
+        com.x4yi.automata.compat.flight.FlightProviderRegistry.onEntityRemoved(this);
         if (!world.isRemote) {
             brain.getContext().cancelPendingPath();
             brain.getContext().resetMining();
-            brain.getContext().getBlackboard().clearDowned(getEntityId());
-            brain.getContext().getBlackboard().clearReviveInProgress(getEntityId());
+            brain.getContext().getBlackboard().purgeBot(getEntityId());
             chunkLoader.releaseAll();
         }
     }
@@ -1061,7 +1315,7 @@ public class EntityAutomaton extends EntityCreature {
     @Override
     public <T> T getCapability(Capability<T> capability, @Nullable EnumFacing facing) {
         if (capability == CapabilityItemHandler.ITEM_HANDLER_CAPABILITY) {
-            return CapabilityItemHandler.ITEM_HANDLER_CAPABILITY.cast(inventory.getCombinedInventory());
+            return CapabilityItemHandler.ITEM_HANDLER_CAPABILITY.cast(inventory.getCapabilityInventory());
         }
         return super.getCapability(capability, facing);
     }
@@ -1080,6 +1334,8 @@ public class EntityAutomaton extends EntityCreature {
         compound.setFloat("Saturation", getSaturation());
         compound.setTag("AutomatonInv", inventory.serializeNBT());
         compound.setTag("TaskConfig", taskConfig.serializeNBT());
+        flightController.writeToNBT(compound);
+        eatingController.writeToNBT(compound);
     }
 
     @Override
@@ -1108,12 +1364,14 @@ public class EntityAutomaton extends EntityCreature {
         if (compound.hasKey("TaskConfig")) {
             taskConfig.deserializeNBT(compound.getCompoundTag("TaskConfig"));
         }
+        flightController.readFromNBT(compound);
+        eatingController.readFromNBT(compound);
         getEntityAttribute(SharedMonsterAttributes.MOVEMENT_SPEED).setBaseValue(0.10D);
     }
 
     @Override
     public void travel(float strafe, float vertical, float forward) {
-        if (!isDowned() && isInWater() && isSwimming() && isServerWorld()) {
+        if (!isDowned() && !isRiding() && isInWater() && isSwimming() && isServerWorld()) {
             double prevY = posY;
             float drag = isSprinting() ? 0.9F : getWaterSlowDown();
             float accel = 0.02F;
@@ -1127,22 +1385,30 @@ public class EntityAutomaton extends EntityCreature {
             }
             moveRelative(strafe, vertical, forward, accel);
 
-            double lookY = getLookVec().y;
-            double factor = lookY < -0.2D ? 0.12D : 0.08D;
-            if (lookY <= 0.0D
-                    || isJumping
-                    || world.getBlockState(new BlockPos(posX, posY + 0.9D, posZ)).getMaterial() == Material.WATER) {
-                motionY += (lookY - motionY) * factor;
+            if (forward > 0.1F) {
+                double lookY = getLookVec().y;
+                double factor = lookY < -0.2D ? 0.085D : 0.06D;
+                BlockPos headProbe = new BlockPos(posX, posY + 0.9D, posZ);
+                boolean waterAboveHead = world.isBlockLoaded(headProbe)
+                        && com.x4yi.automata.compat.AquaAcrobaticsCompat.isSwimmableWater(world.getBlockState(headProbe));
+                if (com.x4yi.automata.movement.AquaticMotionPolicy.shouldAllowVerticalLookThrust(
+                        lookY, isJumping, surfacingForAir, waterAboveHead)) {
+                    motionY += (lookY - motionY) * factor;
+                } else if (motionY > 0.0D) {
+                    motionY *= 0.45D;
+                }
             }
 
             move(MoverType.SELF, motionX, motionY, motionZ);
             motionX *= drag;
             motionY *= 0.8D;
             motionZ *= drag;
+            motionY = com.x4yi.automata.movement.AquaticMotionPolicy.applyAquaWaterGravity(
+                    motionY, isSprinting(), hasNoGravity());
 
-            if (collidedHorizontally && (isOffsetPositionInLiquid(motionX, motionY + 0.6000000238418579D - posY + prevY, motionZ)
-                    || getLookVec().y > -0.15D)) {
-                motionY = 0.32D;
+            if (collidedHorizontally
+                    && isOffsetPositionInLiquid(motionX, motionY + 0.6000000238418579D - posY + prevY, motionZ)) {
+                motionY = 0.30D;
             }
 
             prevLimbSwingAmount = limbSwingAmount;

@@ -45,6 +45,7 @@ public class CommandAutomata extends CommandBase {
         if (args.length >= 1 && "reload".equalsIgnoreCase(args[0])) {
             com.x4yi.automata.ai.jobs.ModdedOreCatalog.reload();
             com.x4yi.automata.config.IntegrationOverrides.reload();
+            com.x4yi.automata.compat.SrpCompat.syncConfig();
             sender.sendMessage(new TextComponentTranslation("commands.automata.reload.success"));
             return;
         }
@@ -100,8 +101,21 @@ public class CommandAutomata extends CommandBase {
                 .resolve("config")
                 .resolve("automata_integration_report.txt");
         try {
-            Path written = com.x4yi.automata.compat.IntegrationReportGenerator.writeReport(out);
-            sender.sendMessage(new TextComponentString("[Automata] Integration report written: " + written));
+            List<String> lines = com.x4yi.automata.compat.IntegrationReportGenerator.buildReportLines();
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    Path written = com.x4yi.automata.compat.IntegrationReportGenerator.writeLines(out, lines);
+                    if (server != null) {
+                        server.addScheduledTask(() -> sender.sendMessage(
+                                new TextComponentString("[Automata] Integration report written: " + written)));
+                    }
+                } catch (Exception e) {
+                    if (server != null) {
+                        server.addScheduledTask(() -> sender.sendMessage(
+                                new TextComponentString("[Automata] Integration report failed: " + e.getMessage())));
+                    }
+                }
+            });
         } catch (Exception e) {
             sender.sendMessage(new TextComponentString("[Automata] Integration report failed: " + e.getMessage()));
         }
@@ -172,7 +186,7 @@ public class CommandAutomata extends CommandBase {
             String[] args,
             @Nullable BlockPos targetPos) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "spawn", "reload", "bench");
+            return getListOfStringsMatchingLastWord(args, "spawn", "reload", "bench", "diag", "integration-report");
         }
         if (args.length == 2 && "bench".equalsIgnoreCase(args[0])) {
             return getListOfStringsMatchingLastWord(args, "start", "stop", "status", "5", "10", "30", "60");

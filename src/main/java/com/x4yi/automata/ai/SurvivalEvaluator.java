@@ -42,15 +42,13 @@ public final class SurvivalEvaluator {
     private static final long REVIVE_CHANNEL_TICKS = 40L;
     private static final double REVIVER_GUARD_SCAN_RADIUS = 16.0D;
     private static final double REVIVER_GUARD_RANGE_SQ = 12.25D;
-    private static final int LOW_AIR_THRESHOLD = 120;
-
     private SurvivalEvaluator() {}
 
     public static boolean isImmediateHazard(EntityAutomaton bot) {
         return bot.isInLava()
                 || bot.isBurning()
                 || bot.posY < 0.0D
-                || (bot.isInWater() && bot.getAir() < LOW_AIR_THRESHOLD);
+                || com.x4yi.automata.movement.SwimController.isAirEmergency(bot);
     }
 
     public static boolean isImmediateHazard(AutomatonAIContext ctx) {
@@ -59,12 +57,13 @@ public final class SurvivalEvaluator {
 
     public static boolean hasActionableLowHealthSurvival(AutomatonAIContext ctx) {
         EntityAutomaton bot = ctx.getAutomaton();
-        if (bot.getHealthRatio() >= 0.35F && !bot.isPotionActive(net.minecraft.init.MobEffects.WITHER)) {
+        if (bot.getHealthRatio() >= com.x4yi.automata.ai.jobs.CombatTuning.SURVIVAL_LOW_HEALTH_RATIO
+                && !bot.isPotionActive(net.minecraft.init.MobEffects.WITHER)) {
             return false;
         }
         if (EquipmentSelector.findHealingOrCureConsumableSlot(
                 bot,
-                bot.getHealthRatio() < 0.55F,
+                bot.getHealthRatio() < com.x4yi.automata.ai.jobs.CombatTuning.CONSUMABLE_HEAL_RATIO,
                 bot.isPotionActive(net.minecraft.init.MobEffects.WITHER)) >= 0) {
             return true;
         }
@@ -74,7 +73,8 @@ public final class SurvivalEvaluator {
 
     public static boolean handleLowHealthSurvival(AutomatonAIContext ctx) {
         EntityAutomaton bot = ctx.getAutomaton();
-        if (bot.getHealthRatio() >= 0.35F && !bot.isPotionActive(net.minecraft.init.MobEffects.WITHER)) {
+        if (bot.getHealthRatio() >= com.x4yi.automata.ai.jobs.CombatTuning.SURVIVAL_LOW_HEALTH_RATIO
+                && !bot.isPotionActive(net.minecraft.init.MobEffects.WITHER)) {
             return false;
         }
         if (com.x4yi.automata.ai.jobs.TacticalUtilityController.tryDrinkConsumable(ctx)) {
@@ -82,7 +82,16 @@ public final class SurvivalEvaluator {
         }
         com.x4yi.automata.ai.jobs.ThreatFieldEvaluator.ThreatAssessment threats =
                 com.x4yi.automata.ai.jobs.ThreatFieldEvaluator.assessLocalThreats(ctx, bot);
+        if (threats.enemyCount() > 0) {
+            OffhandPolicy.noteCombatThreat(bot, ctx.getWorldTime());
+        }
         if (threats.enemyCount() > 0 && threats.hasEscapeVector()) {
+            EntityLivingBase threatRef = bot.getRevengeTarget();
+            if (com.x4yi.automata.ai.jobs.AerialCombatController.tryAerialLowHealthRetreat(
+                    ctx, bot, threatRef, threats, ctx.getWorldTime())) {
+                ctx.stopGroundNavigation();
+                return true;
+            }
             BlockPos escape = com.x4yi.automata.ai.jobs.ThreatFieldEvaluator.findEscapeAnchor(ctx, bot, threats, 11.0D);
             if (escape != null) {
                 ctx.requestPathTo(escape, true);
@@ -98,6 +107,12 @@ public final class SurvivalEvaluator {
         }
         EntityLivingBase revenge = bot.getRevengeTarget();
         if (revenge != null && revenge.isEntityAlive()) {
+            OffhandPolicy.noteCombatThreat(bot, ctx.getWorldTime());
+            if (com.x4yi.automata.ai.jobs.AerialCombatController.tryAerialLowHealthRetreat(
+                    ctx, bot, revenge, threats, ctx.getWorldTime())) {
+                ctx.stopGroundNavigation();
+                return true;
+            }
             fleeFrom(ctx, revenge.getPositionVector());
             return true;
         }
@@ -193,7 +208,7 @@ public final class SurvivalEvaluator {
             escapeHazard(ctx, bot.getPosition());
             return true;
         }
-        if (bot.isInWater() && bot.getAir() < LOW_AIR_THRESHOLD) {
+        if (com.x4yi.automata.movement.SwimController.isAirEmergency(bot)) {
             ctx.resetReviveChannel();
             swimToAirSurface(ctx, bot);
             return true;
@@ -202,6 +217,12 @@ public final class SurvivalEvaluator {
         Entity explosive = findImminentExplosive(bot);
         if (explosive != null) {
             ctx.resetReviveChannel();
+            if ((bot.isFlightActive() || !bot.onGround)
+                    && com.x4yi.automata.ai.jobs.AerialCombatController.flyAwayFromThreat(
+                            ctx, bot, explosive, ctx.getWorldTime())) {
+                ctx.stopGroundNavigation();
+                return true;
+            }
             fleeFrom(ctx, explosive.getPositionVector());
             return true;
         }
@@ -376,39 +397,52 @@ public final class SurvivalEvaluator {
     }
 
     private static void swimToAirSurface(AutomatonAIContext ctx, EntityAutomaton bot) {
-        bot.getJumpHelper().setJumping();
-        if (bot.motionY < 0.18D) {
-            bot.motionY = 0.18D;
-        }
-        WorldServer world = ctx.getWorld();
-        BlockPos origin = bot.getPosition();
-        BlockPos bestAir = null;
-        double bestDistSq = Double.MAX_VALUE;
-        for (int dy = 0; dy <= 6; dy++) {
-            for (int dx = -4; dx <= 4; dx++) {
-                for (int dz = -4; dz <= 4; dz++) {
-                    BlockPos pos = origin.add(dx, dy, dz);
-                    if (pos.getY() < 1 || pos.getY() > 254 || !world.isBlockLoaded(pos)) {
-                        continue;
-                    }
-                    Material m = world.getBlockState(pos).getMaterial();
-                    if (m == Material.AIR && !world.getBlockState(pos.up()).getMaterial().blocksMovement()) {
-                        double dSq = pos.distanceSq(origin);
-                        if (dSq < bestDistSq) {
-                            bestDistSq = dSq;
-                            bestAir = pos;
-                        }
-                    }
-                }
+        bot.setSurfacingForAir(true);
+        com.x4yi.automata.movement.AquaticMotionPolicy.WaterColumnInfo col = bot.getCachedWaterColumn();
+        if (!col.hasCeilingAbove()) {
+            com.x4yi.automata.movement.SwimController.applyCalmSurfaceBreathing(bot, col);
+            if (!bot.isInsideOfMaterial(Material.WATER)) {
+                ctx.pauseNavigationForDirectControl();
+                ctx.getMovement().applyDirectStrafe(0.0F, 0.0F, 1.0F);
+                return;
             }
-            if (bestAir != null) {
-                break;
+            if (col.surfaceY() - bot.posY <= 6.0D) {
+                ctx.pauseNavigationForDirectControl();
+                ctx.getMovement().lookSmoothlyAt(bot.posX, col.surfaceY() + 1.0D, bot.posZ);
+                ctx.getMovement().applyDirectStrafe(0.0F, 0.0F, 1.0F);
+                return;
             }
         }
+        BlockPos bestAir = com.x4yi.automata.movement.SwimController.findNearestAirOrBubbleSpot(bot, 12, 6);
         if (bestAir != null) {
             ctx.requestPathTo(bestAir, true);
         } else {
-            ctx.requestPathTo(new BlockPos(origin.getX(), Math.min(254, origin.getY() + 6), origin.getZ()), true);
+            BlockPos origin = bot.getPosition();
+            if (col.hasCeilingAbove()) {
+                if (bot.getTaskConfig().isAllowBreakThrough()
+                        && com.x4yi.automata.config.AutomataConfig.allowTerrainModificationInPathing) {
+                    BlockPos ceilingPos = new BlockPos(origin.getX(), (int) Math.floor(col.surfaceY()), origin.getZ());
+                    if (ctx.getWorld().isBlockLoaded(ceilingPos)
+                            && ctx.getWorld().getBlockState(ceilingPos).getBlockHardness(ctx.getWorld(), ceilingPos) >= 0.0F
+                            && com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(ctx.getWorld(), bot, ceilingPos)) {
+                        ctx.pauseNavigationForDirectControl();
+                        ctx.getMiningController().stepBreakBlock(ctx.getWorld(), bot, ceilingPos);
+                        return;
+                    }
+                }
+                double escY = com.x4yi.automata.movement.AquaticMotionPolicy.computeSubmergedCruiseY(
+                        bot.posY, col.floorY(), col.surfaceY(), col.depth(), false);
+                ctx.pauseNavigationForDirectControl();
+                bot.setSprinting(bot.getHunger() > 6.0F);
+                double lookYawRad = Math.toRadians(bot.rotationYaw + (bot.collidedHorizontally ? 90.0F : 0.0F));
+                double dirX = -Math.sin(lookYawRad);
+                double dirZ = Math.cos(lookYawRad);
+                ctx.getMovement().lookSmoothlyAt(
+                        bot.posX + dirX * 6.0D, escY + 0.25D, bot.posZ + dirZ * 6.0D);
+                ctx.getMovement().applyDirectStrafe(0.95F, 0.0F, 1.15F);
+            } else {
+                ctx.requestPathTo(new BlockPos(origin.getX(), Math.min(254, origin.getY() + 6), origin.getZ()), true);
+            }
         }
     }
 
@@ -462,31 +496,45 @@ public final class SurvivalEvaluator {
 
     @Nullable
     private static BlockPos findNearestWaterSpot(WorldServer world, BlockPos origin, int radiusXZ, int radiusY) {
-        BlockPos best = null;
+        int ox = origin.getX();
+        int oy = origin.getY();
+        int oz = origin.getZ();
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos head = new BlockPos.MutableBlockPos();
+        int bestX = 0;
+        int bestY = -1;
+        int bestZ = 0;
         double bestDistSq = Double.MAX_VALUE;
         for (int dy = -radiusY; dy <= radiusY; dy++) {
+            int cy = oy + dy;
+            if (cy < 1 || cy > 253) {
+                continue;
+            }
             for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
+                int cx = ox + dx;
                 for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
-                    BlockPos candidate = origin.add(dx, dy, dz);
-                    if (!world.isBlockLoaded(candidate)) {
+                    int cz = oz + dz;
+                    double dSq = (double) dx * dx + (double) dy * dy + (double) dz * dz;
+                    if (dSq >= bestDistSq) {
                         continue;
                     }
-                    if (world.getBlockState(candidate).getMaterial() != Material.WATER) {
+                    cursor.setPos(cx, cy, cz);
+                    if (!world.isBlockLoaded(cursor)
+                            || world.getBlockState(cursor).getMaterial() != Material.WATER) {
                         continue;
                     }
-                    BlockPos head = candidate.up();
+                    head.setPos(cx, cy + 1, cz);
                     if (!isPassableNonHazard(world, head)) {
                         continue;
                     }
-                    double dSq = candidate.distanceSq(origin);
-                    if (dSq < bestDistSq) {
-                        bestDistSq = dSq;
-                        best = candidate;
-                    }
+                    bestDistSq = dSq;
+                    bestX = cx;
+                    bestY = cy;
+                    bestZ = cz;
                 }
             }
         }
-        return best;
+        return bestY >= 0 ? new BlockPos(bestX, bestY, bestZ) : null;
     }
 
     @Nullable
@@ -571,11 +619,20 @@ public final class SurvivalEvaluator {
             EntityAutomaton bot,
             EntityAutomaton downedBot) {
         double scanRadius = isUsingRangedWeapon(bot) ? 16.0D : 4.5D;
-        AxisAlignedBB box = downedBot.getEntityBoundingBox().grow(scanRadius, 3.5D, scanRadius);
+        double scanRadiusSq = scanRadius * scanRadius;
+        List<EntityLivingBase> nearby = ctx.getNearbyLivingEntities(Math.max(16.0D, scanRadius + 4.0D));
         EntityLivingBase nearest = null;
         double bestDistSq = Double.MAX_VALUE;
-        for (EntityLivingBase candidate : bot.world.getEntitiesWithinAABB(EntityLivingBase.class, box)) {
-            if (!(candidate instanceof IMob) || !CombatJobSupport.isValidCombatCandidate(ctx, candidate)) {
+        for (int i = 0, n = nearby.size(); i < n; i++) {
+            EntityLivingBase candidate = nearby.get(i);
+            if (candidate == bot || candidate == downedBot || !candidate.isEntityAlive()) {
+                continue;
+            }
+            if (Math.abs(candidate.posY - downedBot.posY) > 4.0D || downedBot.getDistanceSq(candidate) > scanRadiusSq) {
+                continue;
+            }
+            if (!com.x4yi.automata.ai.jobs.EntityRelationClassifier.isHostileCandidate(candidate, bot)
+                    || !CombatJobSupport.isValidCombatCandidate(ctx, candidate)) {
                 continue;
             }
             double dSq = bot.getDistanceSq(candidate);

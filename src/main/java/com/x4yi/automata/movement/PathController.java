@@ -18,6 +18,7 @@ public final class PathController {
     private static final int STUCK_CHECK_INTERVAL_TICKS = 40;
     private static final int COLLISION_STUCK_INTERVAL_TICKS = 36;
     private static final double MIN_STUCK_PROGRESS_SQ = 0.09D;
+    private static final double MIN_GOAL_APPROACH_DELTA = 0.35D;
     private static final double RESUME_PATH_MAX_DIST_SQ = 16.0D;
 
     @Nullable
@@ -26,6 +27,8 @@ public final class PathController {
     private double stuckOriginX;
     private double stuckOriginY;
     private double stuckOriginZ;
+    private double bestStepDist = Double.MAX_VALUE;
+    private long trackedStepKey = Long.MIN_VALUE;
     private int stuckTicks;
     private int horizonBlockedCount;
     private boolean pausedForDirectControl;
@@ -37,6 +40,8 @@ public final class PathController {
         this.currentStepIndex = path != null && path.length() > 1 ? 1 : 0;
         this.horizonBlockedCount = 0;
         this.pausedForDirectControl = false;
+        this.trackedStepKey = Long.MIN_VALUE;
+        this.bestStepDist = Double.MAX_VALUE;
         resetStuckTracker(bot);
     }
 
@@ -46,6 +51,8 @@ public final class PathController {
         this.stuckTicks = 0;
         this.horizonBlockedCount = 0;
         this.pausedForDirectControl = false;
+        this.trackedStepKey = Long.MIN_VALUE;
+        this.bestStepDist = Double.MAX_VALUE;
     }
 
     public void pauseForDirectControl() {
@@ -73,6 +80,7 @@ public final class PathController {
                 PackedPos.unpackZ(step) + 0.5D);
         if (dSq > RESUME_PATH_MAX_DIST_SQ) {
             clear();
+            bot.getFlightController().setFlying(false);
         } else {
             resetStuckTracker(bot);
         }
@@ -94,6 +102,8 @@ public final class PathController {
     public void advanceStep(EntityAutomaton bot) {
         currentStepIndex++;
         horizonBlockedCount = 0;
+        trackedStepKey = Long.MIN_VALUE;
+        bestStepDist = Double.MAX_VALUE;
         resetStuckTracker(bot);
     }
 
@@ -130,10 +140,34 @@ public final class PathController {
     }
 
     public boolean updateStuckTracker(EntityAutomaton bot, byte currentAction, long targetPacked) {
-        boolean verticalProgress = Math.abs(bot.posY - stuckOriginY) >= 0.45D;
-        if (verticalProgress || bot.getDistanceSq(stuckOriginX, stuckOriginY, stuckOriginZ) >= MIN_STUCK_PROGRESS_SQ) {
+        double stepDist = Math.sqrt(bot.getDistanceSq(
+                PackedPos.unpackX(targetPacked) + 0.5D,
+                PackedPos.unpackY(targetPacked),
+                PackedPos.unpackZ(targetPacked) + 0.5D));
+        if (trackedStepKey != targetPacked) {
+            trackedStepKey = targetPacked;
+            bestStepDist = stepDist;
             resetStuckTracker(bot);
             return false;
+        }
+        boolean aerialAction = currentAction == PathNodeAction.FLY || currentAction == PathNodeAction.GLIDE_DOWN;
+        if (aerialAction) {
+            if (stepDist < bestStepDist - MIN_GOAL_APPROACH_DELTA) {
+                bestStepDist = stepDist;
+                resetStuckTracker(bot);
+                return false;
+            }
+        } else {
+            boolean verticalProgress = Math.abs(bot.posY - stuckOriginY) >= 0.45D;
+            if (verticalProgress
+                    || stepDist < bestStepDist - MIN_GOAL_APPROACH_DELTA
+                    || bot.getDistanceSq(stuckOriginX, stuckOriginY, stuckOriginZ) >= MIN_STUCK_PROGRESS_SQ) {
+                if (stepDist < bestStepDist) {
+                    bestStepDist = stepDist;
+                }
+                resetStuckTracker(bot);
+                return false;
+            }
         }
         stuckTicks++;
         int stuckLimit = bot.collidedHorizontally ? COLLISION_STUCK_INTERVAL_TICKS : STUCK_CHECK_INTERVAL_TICKS;
@@ -155,9 +189,13 @@ public final class PathController {
         }
         int end = Math.min(activePath.length(), currentStepIndex + lookahead);
         boolean blocked = false;
+        long blockedPacked = targetPacked;
         for (int i = currentStepIndex; i < end; i++) {
             byte act = activePath.getAction(i);
-            if (act != PathNodeAction.WALK && act != PathNodeAction.JUMP) {
+            boolean checkWalk = act == PathNodeAction.WALK || act == PathNodeAction.JUMP;
+            boolean checkFly = act == PathNodeAction.FLY;
+            boolean checkGlide = act == PathNodeAction.GLIDE_DOWN;
+            if (!checkWalk && !checkFly && !checkGlide) {
                 continue;
             }
             long packed = activePath.getStep(i);
@@ -165,9 +203,22 @@ public final class PathController {
             if (!world.isBlockLoaded(feet)) {
                 continue;
             }
-            if (!isPassableOrOpenable(world, feet) || !isPassableOrOpenable(world, feet.up())) {
-                blocked = true;
-                break;
+            if (checkWalk) {
+                boolean feetWaterSwim = com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded()
+                        && com.x4yi.automata.compat.AquaAcrobaticsCompat.isSwimmableWater(world.getBlockState(feet));
+                if (!isPassableOrOpenable(world, feet) || (!feetWaterSwim && !isPassableOrOpenable(world, feet.up()))) {
+                    blocked = true;
+                    blockedPacked = packed;
+                    break;
+                }
+            } else {
+                if (!CellClassifier.isAir(world, feet)
+                        || !CellClassifier.isAir(world, feet.up())
+                        || (checkFly && !CellClassifier.isAir(world, feet.up(2)))) {
+                    blocked = true;
+                    blockedPacked = packed;
+                    break;
+                }
             }
         }
         if (!blocked) {
@@ -175,7 +226,7 @@ public final class PathController {
             return false;
         }
         if (++horizonBlockedCount >= 2) {
-            lastStuckWaypoint = targetPacked;
+            lastStuckWaypoint = blockedPacked;
             clear();
             return true;
         }

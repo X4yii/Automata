@@ -2,6 +2,8 @@ package com.x4yi.automata.ai.jobs;
 
 import java.util.Locale;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.entity.SharedMonsterAttributes;
 import net.minecraft.entity.ai.attributes.AttributeModifier;
 import net.minecraft.inventory.EntityEquipmentSlot;
@@ -35,6 +37,17 @@ public final class WeaponCombatProfile {
     }
 
     private static final double BASE_MELEE_REACH = 3.0D;
+    private static final int MAX_PROFILE_CACHE_SIZE = 256;
+    private static final WeaponCombatProfile DEFAULT_EMPTY_PROFILE =
+            new WeaponCombatProfile(WeaponCombatStyle.STANDARD_MELEE, BASE_MELEE_REACH, 0.0D, false, false, 20L);
+    private static final java.util.Map<ProfileCacheKey, WeaponCombatProfile> PROFILE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record ProfileCacheKey(
+            net.minecraft.item.Item item,
+            int meta,
+            int nbtHash,
+            @Nullable com.x4yi.automata.config.IntegrationOverrides.WeaponOverride override) {}
 
     private final WeaponCombatStyle style;
     private final double attackRange;
@@ -134,7 +147,56 @@ public final class WeaponCombatProfile {
 
     public static WeaponCombatProfile resolve(ItemStack stack) {
         if (stack.isEmpty()) {
-            return new WeaponCombatProfile(WeaponCombatStyle.STANDARD_MELEE, BASE_MELEE_REACH, 0.0D, false, false, 20L);
+            return DEFAULT_EMPTY_PROFILE;
+        }
+        com.x4yi.automata.config.IntegrationOverrides.WeaponOverride ov =
+                com.x4yi.automata.config.IntegrationOverrides.getWeaponOverride(stack.getItem().getRegistryName());
+        int meta = stack.isItemStackDamageable() ? 0 : stack.getMetadata();
+        net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+        int nbtHash = tag == null ? 0 : tag.hashCode();
+        ProfileCacheKey cacheKey = new ProfileCacheKey(stack.getItem(), meta, nbtHash, ov);
+        WeaponCombatProfile cached = PROFILE_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        WeaponCombatProfile computed = computeProfile(stack, ov);
+        if (PROFILE_CACHE.size() >= MAX_PROFILE_CACHE_SIZE) {
+            PROFILE_CACHE.clear();
+        }
+        PROFILE_CACHE.put(cacheKey, computed);
+        return computed;
+    }
+
+    private static WeaponCombatProfile computeProfile(
+            ItemStack stack,
+            @Nullable com.x4yi.automata.config.IntegrationOverrides.WeaponOverride ov) {
+        if (ov != null) {
+            if (ov.ignore()) {
+                return DEFAULT_EMPTY_PROFILE;
+            }
+            double ovReach = Math.max(1.5D, BASE_MELEE_REACH + ov.reachBonus());
+            if ("ranged".equalsIgnoreCase(ov.useMode())) {
+                return new WeaponCombatProfile(WeaponCombatStyle.BOW_MARKSMAN, ovReach, 16.0D, false, false, 20L);
+            }
+            if ("throw".equalsIgnoreCase(ov.useMode())) {
+                return new WeaponCombatProfile(WeaponCombatStyle.THROWING_SKIRMISHER, ovReach, 8.0D, false, false, 12L);
+            }
+            if ("beam".equalsIgnoreCase(ov.useMode())) {
+                return new WeaponCombatProfile(WeaponCombatStyle.THROWING_SKIRMISHER, ovReach, 12.0D, false, false, 4L);
+            }
+            if ("auto".equalsIgnoreCase(ov.useMode()) && ov.fuelItemId() != null && !ov.fuelItemId().isEmpty()) {
+                return new WeaponCombatProfile(WeaponCombatStyle.BOW_MARKSMAN, ovReach, 14.0D, false, false, 16L);
+            }
+            if ("melee".equalsIgnoreCase(ov.useMode())) {
+                double reachBonus = Math.max(
+                        Math.max(SpartanWeaponryCompat.getReachBonus(stack), SrpCompat.getSrpWeaponReachBonus(stack)),
+                        ov.reachBonus());
+                double speedMod = readAttackSpeedModifier(stack);
+                boolean rapidSpam = com.x4yi.automata.compat.ModdedWeaponCompat.isRapidSpamWeapon(stack);
+                boolean extraDamage = SpartanWeaponryCompat.hasWeaponProperty(stack, "extra_damage")
+                        || SpartanWeaponryCompat.hasWeaponProperty(stack, "damage_bonus");
+                return fromStats(reachBonus, speedMod, ov.twoHanded(), extraDamage, rapidSpam);
+            }
         }
         if (SrpCompat.isBookOfVengeance(stack)) {
             return new WeaponCombatProfile(
@@ -167,8 +229,11 @@ public final class WeaponCombatProfile {
         }
 
         double reachBonus = Math.max(SpartanWeaponryCompat.getReachBonus(stack), SrpCompat.getSrpWeaponReachBonus(stack));
+        if (ov != null && ov.reachBonus() > 0.0D) {
+            reachBonus = Math.max(reachBonus, ov.reachBonus());
+        }
         double speedMod = readAttackSpeedModifier(stack);
-        boolean twoHanded = SpartanWeaponryCompat.isTwoHanded(stack);
+        boolean twoHanded = ov != null ? ov.twoHanded() : SpartanWeaponryCompat.isTwoHanded(stack);
         boolean rapidSpam = com.x4yi.automata.compat.ModdedWeaponCompat.isRapidSpamWeapon(stack);
         boolean extraDamage = SpartanWeaponryCompat.hasWeaponProperty(stack, "extra_damage")
                 || SpartanWeaponryCompat.hasWeaponProperty(stack, "damage_bonus");

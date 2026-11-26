@@ -46,13 +46,20 @@ final class CombatTargetingService {
             AutomatonAIContext ctx,
             BlockPos center,
             double radius,
-            Predicate<EntityLivingBase> extraFilter) {
+            @Nullable Predicate<EntityLivingBase> extraFilter) {
         EntityAutomaton bot = ctx.getAutomaton();
         long now = ctx.getWorldTime();
         boolean centeredOnBot = center.distanceSq(bot.posX, bot.posY, bot.posZ) <= 4.0D;
+        double radiusSq = radius * radius;
         if (centeredOnBot && ctx.hasCachedPrimaryTargetForTick(now, radius)) {
             EntityLivingBase cached = ctx.getCachedPrimaryTarget(now, radius);
-            if (cached == null || (isValidCombatCandidate(ctx, cached) && extraFilter.test(cached))) {
+            if (cached == null) {
+                if (extraFilter == null) {
+                    return null;
+                }
+            } else if (isValidCombatCandidate(ctx, cached)
+                    && cached.getDistanceSqToCenter(center) <= radiusSq
+                    && (extraFilter == null || extraFilter.test(cached))) {
                 return cached;
             }
         }
@@ -92,8 +99,7 @@ final class CombatTargetingService {
         double squadCenterZ = squadSumZ / squadCount;
         com.x4yi.automata.ai.BotLoadoutProfile loadout = ctx.getLoadoutProfile();
         WeaponCombatProfile botWeaponProfile = loadout.mainHandProfile();
-        boolean botIsRanged = loadout.hasReadyRangedWeapon()
-                && botWeaponProfile.getRole() == WeaponCombatProfile.CombatRole.RANGED;
+        boolean botIsRanged = loadout.hasReadyRangedWeapon();
         boolean botIsVengeance = loadout.hasBookOfVengeance()
                 && botWeaponProfile.getRole() == WeaponCombatProfile.CombatRole.SPECIAL_CASTER;
         CombatJobSupport.CombatTacticsState tacticsState = ctx.getCombatTacticsState();
@@ -109,7 +115,10 @@ final class CombatTargetingService {
         double bestContestedScore = radius * radius;
 
         for (EntityLivingBase candidate : candidates) {
-            if (!isValidCombatCandidate(ctx, candidate) || !extraFilter.test(candidate)) {
+            if (candidate.getDistanceSqToCenter(center) > radiusSq) {
+                continue;
+            }
+            if (!isValidCombatCandidate(ctx, candidate) || (extraFilter != null && !extraFilter.test(candidate))) {
                 continue;
             }
             if (candidate.getEntityId() == tacticsState.unreachableEntityId && now < tacticsState.unreachableUntilTick) {
@@ -137,6 +146,8 @@ final class CombatTargetingService {
             if (activeReviveAlert != null
                     && !threatensVulnerable
                     && !primedCreeper
+                    && !isRecentRevenge
+                    && !aggroOnTeam
                     && candidate.getDistanceSqToCenter(activeReviveAlert.pos()) > 256.0D) {
                 continue;
             }
@@ -147,7 +158,8 @@ final class CombatTargetingService {
                     ? ctx.getBlackboard().getOrComputeThreatProfile(
                             candidate.getEntityId(), now, 10L, () -> AdaptiveThreatAnalyzer.analyzeThreat(bot, candidate))
                     : AdaptiveThreatAnalyzer.analyzeThreat(bot, candidate);
-            ModCompatBridge.TacticalDirective directive = ModCompatBridge.resolveTacticalDirective(candidate);
+            net.minecraft.util.ResourceLocation candidateKey = net.minecraft.entity.EntityList.getKey(candidate);
+            ModCompatBridge.TacticalDirective directive = ModCompatBridge.resolveTacticalDirective(candidate, candidateKey);
             double baseScore = computeTacticalTargetScore(
                     distSq, primedCreeper, threatensVulnerable, threatensHealthy, false)
                     * threatProfile.priorityMultiplier()
@@ -235,7 +247,7 @@ final class CombatTargetingService {
             }
         }
         EntityLivingBase result = bestFree != null ? bestFree : bestContested;
-        if (centeredOnBot) {
+        if (centeredOnBot && extraFilter == null) {
             ctx.cachePrimaryTarget(now, radius, result);
         }
         return result;
@@ -282,20 +294,7 @@ final class CombatTargetingService {
     }
 
     private static boolean isTargetingTeam(EntityLivingBase candidate, EntityAutomaton bot) {
-        if (!(candidate instanceof EntityLiving living)) {
-            return false;
-        }
-        EntityLivingBase attackTarget = living.getAttackTarget();
-        if (attackTarget == null) {
-            return false;
-        }
-        if (attackTarget == bot) {
-            return true;
-        }
-        if (attackTarget instanceof EntityAutomaton ally && bot.isAlliedWith(ally)) {
-            return true;
-        }
-        return bot.getOwnerUuid() != null && bot.getOwnerUuid().equals(attackTarget.getUniqueID());
+        return EntityRelationClassifier.isTargetingTeam(candidate, bot);
     }
 
     private static boolean isThreateningAnyAlly(EntityLivingBase enemy, List<EntityAutomaton> allies, double radiusSq) {
@@ -312,24 +311,25 @@ final class CombatTargetingService {
         if (candidate == bot || !candidate.isEntityAlive()) {
             return false;
         }
-        UUID ownerUuid = bot.getOwnerUuid();
-        if (candidate instanceof EntityPlayer player) {
-            if (ownerUuid != null && ownerUuid.equals(player.getUniqueID())) {
-                return false;
-            }
-            if (player.isSpectator() || player.isCreative()) {
-                return false;
-            }
+        if (EntityRelationClassifier.isFriendlyToBot(bot, candidate)) {
+            return false;
         }
-        if (candidate instanceof EntityAutomaton ally) {
-            if (ally.isDowned()) {
-                return false;
-            }
-            if (ownerUuid != null && ownerUuid.equals(ally.getOwnerUuid())) {
-                return false;
-            }
+        if (candidate instanceof EntityPlayer player && (player.isSpectator() || player.isCreative())) {
+            return false;
+        }
+        if (candidate instanceof EntityAutomaton ally && ally.isDowned()) {
+            return false;
+        }
+        if (candidate instanceof net.minecraft.entity.item.EntityArmorStand) {
+            return false;
         }
         if (ModCompatBridge.isNonTargetableHazard(candidate)) {
+            return false;
+        }
+        com.x4yi.automata.config.IntegrationOverrides.EntityTacticOverride ov =
+                com.x4yi.automata.config.IntegrationOverrides.getEntityOverride(
+                        net.minecraft.entity.EntityList.getKey(candidate));
+        if (ov != null && ov.ignore()) {
             return false;
         }
         AutomatonTaskConfig config = ctx.getTaskConfig();
@@ -339,7 +339,10 @@ final class CombatTargetingService {
         if (config.isWhitelistMode()) {
             return true;
         }
-        boolean angry = isAngryOrTargetingTeam(candidate);
+        boolean angry = EntityRelationClassifier.isAngryOrTargetingTeam(candidate, bot);
+        if (isPassiveNpcOrGolem(candidate) && !angry) {
+            return false;
+        }
         if (config.isIgnoreCalmNeutrals() && isNeutralMob(candidate) && !angry) {
             return false;
         }
@@ -349,6 +352,12 @@ final class CombatTargetingService {
         return true;
     }
 
+    static boolean isPassiveNpcOrGolem(EntityLivingBase candidate) {
+        return candidate instanceof net.minecraft.entity.INpc
+                || candidate instanceof net.minecraft.entity.passive.EntityVillager
+                || candidate instanceof net.minecraft.entity.monster.EntityGolem;
+    }
+
     private static boolean isNeutralMob(EntityLivingBase candidate) {
         return candidate instanceof EntityEnderman
                 || candidate instanceof EntityPigZombie
@@ -356,7 +365,17 @@ final class CombatTargetingService {
                 || candidate instanceof EntityPolarBear;
     }
 
-    private static boolean isAngryOrTargetingTeam(EntityLivingBase candidate) {
+    private static boolean isAngryOrTargetingTeam(EntityLivingBase candidate, EntityAutomaton bot) {
+        if (isTargetingTeam(candidate, bot)) {
+            return true;
+        }
+        EntityLivingBase revenge = candidate.getRevengeTarget();
+        if (revenge != null
+                && (revenge == bot
+                        || (revenge instanceof EntityAutomaton ally && bot.isAlliedWith(ally))
+                        || (bot.getOwnerUuid() != null && bot.getOwnerUuid().equals(revenge.getUniqueID())))) {
+            return true;
+        }
         if (candidate instanceof EntityEnderman enderman && enderman.isScreaming()) {
             return true;
         }
@@ -366,10 +385,7 @@ final class CombatTargetingService {
         if (candidate instanceof EntityWolf wolf && wolf.isAngry()) {
             return true;
         }
-        if (candidate instanceof EntityLiving living && living.getAttackTarget() != null) {
-            return true;
-        }
-        return candidate.getRevengeTarget() != null;
+        return false;
     }
 
     static boolean passesEntityFilter(AutomatonTaskConfig config, Entity entity) {

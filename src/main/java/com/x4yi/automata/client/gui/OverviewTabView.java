@@ -29,7 +29,6 @@ public final class OverviewTabView {
 
     private final GuiBaseContainer screen;
     private final ContainerAutomaton container;
-    private final List<GuiSlot> allGuiSlots;
     private final List<GuiSlot> backpackGuiSlots = new ArrayList<>();
 
     private final GuiScrollPanel root;
@@ -42,19 +41,18 @@ public final class OverviewTabView {
 
     private boolean backpackOpen = false;
     private int renderedSlots = -1;
+    private ItemStack lastObservedBackpack = ItemStack.EMPTY;
 
     public OverviewTabView(
             GuiBaseContainer screen,
             ContainerAutomaton container,
             EntityAutomaton bot,
             AutomatonGuiState state,
-            List<GuiSlot> allGuiSlots,
             BiConsumer<String, NBTTagCompound> sendAction,
             Runnable refreshSnapshot,
             Runnable onDrawerChanged) {
         this.screen = screen;
         this.container = container;
-        this.allGuiSlots = allGuiSlots;
         this.onDrawerChanged = onDrawerChanged;
         this.root = AutomataUiTheme.createTabScroll();
 
@@ -64,8 +62,7 @@ public final class OverviewTabView {
                 .withAlignItems(FlexAlign.CENTER);
         armorRow.withSize(0, 18);
         for (int i = 0; i < 4; i++) {
-            GuiSlot slot = armorRow.add(GuiSlot.of(container.getSlot(i), screen));
-            allGuiSlots.add(slot);
+            armorRow.add(AutomatonGuiSlot.armor(i, container.getSlot(i), screen));
         }
         gearCard.add(armorRow);
 
@@ -75,8 +72,7 @@ public final class OverviewTabView {
                 .withAlignItems(FlexAlign.CENTER);
         handsRow.withSize(0, 18);
         for (int i = 4; i <= 6; i++) {
-            GuiSlot slot = handsRow.add(GuiSlot.of(container.getSlot(i), screen));
-            allGuiSlots.add(slot);
+            handsRow.add(AutomatonGuiSlot.handOrBackpack(i, container.getSlot(i), screen));
         }
         this.backpackToggleBtn = handsRow.add(GuiButton.of(tr("gui.automata.overview.backpack", "Backpack"), () -> {
             backpackOpen = !backpackOpen;
@@ -84,16 +80,26 @@ public final class OverviewTabView {
         }), btn -> btn.withSize(68, 16).withVisible(false));
         gearCard.add(handsRow);
         this.backpackLabel = gearCard.add(GuiLabel.of(state.getBackpackSummary(), AutomataUiTheme.COLOR_MUTED));
-        gearCard.add(GuiLabel.of(tr("gui.automata.overview.baubles", "Accessories (Baubles)"), AutomataUiTheme.COLOR_MUTED));
-        GuiPanel baublesRow = GuiPanel.row(2)
-                .withHugContent(true)
-                .withAlignItems(FlexAlign.CENTER);
-        baublesRow.withSize(0, 18);
-        for (int i = 0; i < ContainerAutomaton.BAUBLE_SLOT_COUNT; i++) {
-            GuiSlot slot = baublesRow.add(GuiSlot.of(container.getSlot(ContainerAutomaton.BAUBLE_SLOT_START + i), screen));
-            allGuiSlots.add(slot);
+        int baubleCount = container.getBaubleSlotCount();
+        if (baubleCount > 0) {
+            gearCard.add(GuiLabel.of(tr("gui.automata.overview.baubles", "Accessories (Baubles)"), AutomataUiTheme.COLOR_MUTED));
+            int baubleStart = container.getBaubleSlotStart();
+            for (int start = 0; start < baubleCount; start += 7) {
+                GuiPanel baublesRow = GuiPanel.row(2)
+                        .withHugContent(true)
+                        .withAlignItems(FlexAlign.CENTER);
+                baublesRow.withSize(0, 18);
+                int end = Math.min(baubleCount, start + 7);
+                for (int i = start; i < end; i++) {
+                    String typeName = com.x4yi.automata.compat.BaublesCompat.getSlotTypeName(i);
+                    baublesRow.add(AutomatonGuiSlot.bauble(
+                            typeName,
+                            container.getSlot(baubleStart + i),
+                            screen));
+                }
+                gearCard.add(baublesRow);
+            }
         }
-        gearCard.add(baublesRow);
         root.add(gearCard);
 
         this.backpackDrawer = new GuiPanel(0, 0, 159, 220)
@@ -111,12 +117,12 @@ public final class OverviewTabView {
         this.backpackGrid.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinHeight(40);
 
         GuiPanel storageCard = AutomataUiTheme.makeCard(tr("gui.automata.overview.bot_hotbar", "Bot Hotbar (9)"), 4);
-        addSlotGrid(screen, container, allGuiSlots, storageCard, 7, 1, 9);
+        addSlotGrid(screen, container, storageCard, 7, 1, 9);
         storageCard.add(GuiLabel.of(tr("gui.automata.overview.bot_storage", "Bot Storage (18)"), AutomataUiTheme.COLOR_MUTED));
-        addSlotGrid(screen, container, allGuiSlots, storageCard, 16, 2, 9);
+        addSlotGrid(screen, container, storageCard, 16, 2, 9);
         storageCard.add(GuiLabel.of(tr("gui.automata.overview.player_inventory", "Player Inventory"), AutomataUiTheme.COLOR_MUTED));
-        addSlotGrid(screen, container, allGuiSlots, storageCard, 34, 3, 9);
-        addSlotGrid(screen, container, allGuiSlots, storageCard, 61, 1, 9);
+        addSlotGrid(screen, container, storageCard, 34, 3, 9);
+        addSlotGrid(screen, container, storageCard, 61, 1, 9);
         root.add(storageCard);
 
         state.addSnapshotListener(() -> {
@@ -126,9 +132,19 @@ public final class OverviewTabView {
         syncBackpackUi();
     }
 
+    public void pollLiveBackpackSlot() {
+        ItemStack equipped = container.getSlot(6).getStack();
+        if (!ItemStack.areItemStacksEqual(lastObservedBackpack, equipped)) {
+            syncBackpackUi();
+        }
+    }
+
     public void syncBackpackUi() {
         ItemStack equipped = container.getSlot(6).getStack();
-        boolean hasBackpack = !equipped.isEmpty() && UsefulBackpacksCompat.isUsefulBackpack(equipped);
+        lastObservedBackpack = equipped.isEmpty() ? ItemStack.EMPTY : equipped.copy();
+        boolean hasBackpack = container.getMaxBackpackSlots() > 0
+                && !equipped.isEmpty()
+                && UsefulBackpacksCompat.isUsefulBackpack(equipped);
         backpackToggleBtn.setVisible(hasBackpack);
         backpackToggleBtn.setSelected(hasBackpack && backpackOpen);
         if (!hasBackpack || !backpackOpen) {
@@ -171,16 +187,15 @@ public final class OverviewTabView {
     }
 
     private void rebuildBackpackGrid(int totalSlots) {
-        allGuiSlots.removeAll(backpackGuiSlots);
         backpackGuiSlots.clear();
         backpackGrid.clearChildren();
+        int bpStart = container.getBackpackSlotStart();
         for (int i = 0; i < totalSlots; i++) {
-            GuiSlot slot = backpackGrid.add(GuiSlot.of(container.getSlot(ContainerAutomaton.BACKPACK_SLOT_START + i), screen));
+            GuiSlot slot = backpackGrid.add(GuiSlot.of(container.getSlot(bpStart + i), screen));
             backpackGuiSlots.add(slot);
-            allGuiSlots.add(slot);
         }
         for (int i = totalSlots; i < container.getMaxBackpackSlots(); i++) {
-            net.minecraft.inventory.Slot hidden = container.getSlot(ContainerAutomaton.BACKPACK_SLOT_START + i);
+            net.minecraft.inventory.Slot hidden = container.getSlot(bpStart + i);
             hidden.xPos = -9999;
             hidden.yPos = -9999;
         }
@@ -188,8 +203,9 @@ public final class OverviewTabView {
     }
 
     public void hideBackpackSlots() {
+        int bpStart = container.getBackpackSlotStart();
         for (int i = 0; i < container.getMaxBackpackSlots(); i++) {
-            net.minecraft.inventory.Slot hidden = container.getSlot(ContainerAutomaton.BACKPACK_SLOT_START + i);
+            net.minecraft.inventory.Slot hidden = container.getSlot(bpStart + i);
             hidden.xPos = -9999;
             hidden.yPos = -9999;
         }
@@ -202,7 +218,6 @@ public final class OverviewTabView {
     private static void addSlotGrid(
             GuiBaseContainer screen,
             ContainerAutomaton container,
-            List<GuiSlot> allGuiSlots,
             GuiPanel parent,
             int startIdx,
             int rows,
@@ -212,8 +227,7 @@ public final class OverviewTabView {
             GuiPanel row = GuiPanel.row(1).withHugContent(true);
             row.withSize(0, 18);
             for (int c = 0; c < cols; c++) {
-                GuiSlot slot = row.add(GuiSlot.of(container.getSlot(startIdx + r * cols + c), screen));
-                allGuiSlots.add(slot);
+                row.add(GuiSlot.of(container.getSlot(startIdx + r * cols + c), screen));
             }
             grid.add(row);
         }

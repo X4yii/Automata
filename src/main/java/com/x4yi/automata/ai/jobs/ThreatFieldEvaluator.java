@@ -49,7 +49,7 @@ public final class ThreatFieldEvaluator {
                 }
                 continue;
             }
-            if ((entity instanceof IMob || entity == bot.getRevengeTarget())
+            if (EntityRelationClassifier.isHostileCandidate(entity, bot)
                     && CombatTargetingService.isValidCombatCandidate(ctx, entity)) {
                 boolean swelling = (entity instanceof EntityCreeper creeper && creeper.getCreeperState() > 0)
                         || ModCompatBridge.isImminentSwellingExplosive(entity);
@@ -186,12 +186,24 @@ public final class ThreatFieldEvaluator {
             EntityAutomaton bot,
             BlockPos pos,
             @Nullable EntityLivingBase currentTarget) {
-        AxisAlignedBB box = new AxisAlignedBB(pos).grow(1.6D, 1.5D, 1.6D);
-        for (EntityLivingBase entity : bot.world.getEntitiesWithinAABB(EntityLivingBase.class, box)) {
+        double cx = pos.getX() + 0.5D;
+        double cy = pos.getY() + 0.5D;
+        double cz = pos.getZ() + 0.5D;
+        List<EntityLivingBase> nearby = ctx.getNearbyLivingEntities(12.0D);
+        for (int i = 0, n = nearby.size(); i < n; i++) {
+            EntityLivingBase entity = nearby.get(i);
             if (entity == bot || entity == currentTarget || !entity.isEntityAlive()) {
                 continue;
             }
-            if ((entity instanceof IMob || entity == bot.getRevengeTarget())
+            if (Math.abs(entity.posY - cy) > 2.0D) {
+                continue;
+            }
+            double dx = entity.posX - cx;
+            double dz = entity.posZ - cz;
+            if (dx * dx + dz * dz > 4.41D) {
+                continue;
+            }
+            if (EntityRelationClassifier.isHostileCandidate(entity, bot)
                     && CombatTargetingService.isValidCombatCandidate(ctx, entity)) {
                 return true;
             }

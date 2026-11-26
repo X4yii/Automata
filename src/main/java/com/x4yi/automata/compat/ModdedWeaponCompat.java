@@ -20,6 +20,7 @@ public final class ModdedWeaponCompat {
 
     public static final String BETTER_SURVIVAL_MOD_ID = "mujmajnkraftsbettersurvival";
     public static final String NOCUBES_SRP_MOD_ID = "nocubessrparmory";
+    public static final int SELF_AMMO_SLOT = -3;
 
     private static volatile boolean reflectionInit;
     @Nullable
@@ -279,7 +280,7 @@ public final class ModdedWeaponCompat {
             }
             return -2;
         }
-        return -3;
+        return SELF_AMMO_SLOT;
     }
 
     public static boolean isRapidSpamWeapon(ItemStack stack) {

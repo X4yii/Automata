@@ -30,32 +30,47 @@ public final class TelemetryTabView {
         root.add(card);
 
         state.addSnapshotListener(() -> updateTelemetry(bot, state));
+        markdown.bindState(state.healthState, v -> updateTelemetry(bot, state));
+        markdown.bindState(state.maxHealthState, v -> updateTelemetry(bot, state));
+        markdown.bindState(state.hungerState, v -> updateTelemetry(bot, state));
+        markdown.bindState(state.loadState, v -> updateTelemetry(bot, state));
+        markdown.bindState(state.jobOrdinalState, v -> updateTelemetry(bot, state));
         updateTelemetry(bot, state);
     }
 
     private void updateTelemetry(EntityAutomaton bot, AutomatonGuiState state) {
         AutomatonTaskConfig cfg = state.getTaskConfig();
+        int maxThreads = state.getServerMaxPathfindingThreads() > 0
+                ? state.getServerMaxPathfindingThreads()
+                : AutomataConfig.maxPathfindingThreads;
+        String safeChannel = cfg.getSquadChannel().isEmpty() ? "none" : sanitizeInlineCode(cfg.getSquadChannel());
         String md = "### Automaton #" + bot.getEntityId() + "\n"
                 + "- **Job:** `" + cfg.getJobId() + "`\n"
                 + "- **Health:** `" + String.format("%.1f / %.1f", state.healthState.get(), state.maxHealthState.get()) + "`\n"
                 + "- **Hunger:** `" + String.format("%.1f / 20.0", state.hungerState.get()) + "`\n"
                 + "- **Inventory Load:** `" + Math.round(state.loadState.get() * 100.0F) + "%`\n"
                 + "- **Zone:** `" + AutomataUiTheme.formatPos(cfg.getPos1()) + "` -> `" + AutomataUiTheme.formatPos(cfg.getPos2()) + "`\n"
-                + "- **Squadmates:** `" + state.getSquadmates().size() + "` (Channel: `"
-                + (cfg.getSquadChannel().isEmpty() ? "none" : cfg.getSquadChannel()) + "`)\n"
+                + "- **Squadmates:** `" + state.getSquadmates().size() + "` (Channel: `" + safeChannel + "`)\n"
                 + "- **Has Active Path:** `" + state.hasPath() + "`\n"
                 + "- **Loaded Chunk Tickets:** `" + state.getChunkTickets() + "`\n"
-                + "- **Max Path Threads:** `" + AutomataConfig.maxPathfindingThreads + "`\n";
+                + "- **Max Path Threads:** `" + maxThreads + "`\n";
         java.util.List<String> trace = state.getDecisionTrace();
         if (!trace.isEmpty()) {
             StringBuilder sb = new StringBuilder(md);
             sb.append("\n### Decision Trace\n");
             for (String entry : trace) {
-                sb.append("- `").append(entry).append("`\n");
+                sb.append("- `").append(sanitizeInlineCode(entry)).append("`\n");
             }
             md = sb.toString();
         }
         markdown.setText(md);
+    }
+
+    private static String sanitizeInlineCode(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        return raw.replace('`', '\'').replace('\r', ' ').replace('\n', ' ');
     }
 
     public GuiScrollPanel getRoot() {

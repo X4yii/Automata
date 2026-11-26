@@ -21,6 +21,8 @@ public record BotLoadoutProfile(
         boolean hasEnderPearl,
         WeaponCombatProfile mainHandProfile) {
 
+    public static final int MAIN_HAND_SLOT = -2;
+
     public BotLoadoutProfile(
             int bestMeleeSlot,
             int secondaryMeleeSlot,
@@ -43,7 +45,7 @@ public record BotLoadoutProfile(
     }
 
     public boolean hasAnyCombatWeapon() {
-        return bestMeleeSlot >= 0 || hasReadyRangedWeapon || hasBookOfVengeance;
+        return bestMeleeSlot != -1 || hasReadyRangedWeapon || hasBookOfVengeance;
     }
 
     public boolean isUnarmedOrSupportOnly() {
@@ -51,7 +53,7 @@ public record BotLoadoutProfile(
     }
 
     public boolean hasAntiAdaptationFallback() {
-        return secondaryMeleeSlot >= 0 || hasReadyRangedWeapon || hasBookOfVengeance;
+        return secondaryMeleeSlot != -1 || hasReadyRangedWeapon || hasBookOfVengeance;
     }
 
     public static BotLoadoutProfile scan(EntityAutomaton bot) {
@@ -59,16 +61,24 @@ public record BotLoadoutProfile(
         int bestSlot = -1;
         double bestScore = -1.0D;
         double bestDmg = 1.0D;
-        Item bestItem = null;
+        ItemStack bestStack = ItemStack.EMPTY;
 
         int secondSlot = -1;
         double secondScore = -1.0D;
 
-        boolean hasBook = SrpCompat.isBookOfVengeance(bot.getHeldItemMainhand());
+        ItemStack mainHand = bot.getHeldItemMainhand();
+        boolean hasBook = SrpCompat.isBookOfVengeance(mainHand);
         boolean hasShield = EquipmentSelector.isShieldItem(bot.getHeldItemOffhand())
                 && EquipmentSelector.hasSafeDurability(bot.getHeldItemOffhand());
-        boolean hasHeal = false;
-        boolean hasPearl = false;
+        boolean hasHeal = !mainHand.isEmpty() && EquipmentSelector.isHealingOrCureConsumable(mainHand, true, false);
+        boolean hasPearl = !mainHand.isEmpty() && mainHand.getItem() == Items.ENDER_PEARL;
+
+        if (isEligibleMeleeWeapon(mainHand)) {
+            bestScore = EquipmentSelector.scoreMeleeWeapon(mainHand);
+            bestSlot = MAIN_HAND_SLOT;
+            bestDmg = Math.max(1.0D, EquipmentSelector.getAttackDamage(mainHand));
+            bestStack = mainHand;
+        }
 
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack stack = inv.getStackInSlot(i);
@@ -87,21 +97,18 @@ public record BotLoadoutProfile(
             if (!hasHeal && EquipmentSelector.isHealingOrCureConsumable(stack, true, false)) {
                 hasHeal = true;
             }
-            if (!SrpCompat.isBookOfVengeance(stack)
-                    && EquipmentSelector.isCombatWeapon(stack)
-                    && EquipmentSelector.hasSafeDurability(stack)
-                    && !EquipmentSelector.isBowItem(stack)) {
+            if (isEligibleMeleeWeapon(stack)) {
                 double score = EquipmentSelector.scoreMeleeWeapon(stack);
                 if (score > bestScore) {
-                    if (bestSlot >= 0 && stack.getItem() != bestItem) {
+                    if (bestSlot != -1 && isDistinctWeaponVariant(stack, bestStack)) {
                         secondScore = bestScore;
                         secondSlot = bestSlot;
                     }
                     bestScore = score;
                     bestSlot = i;
                     bestDmg = Math.max(1.0D, EquipmentSelector.getAttackDamage(stack));
-                    bestItem = stack.getItem();
-                } else if (score > secondScore && stack.getItem() != bestItem) {
+                    bestStack = stack;
+                } else if (score > secondScore && isDistinctWeaponVariant(stack, bestStack)) {
                     secondScore = score;
                     secondSlot = i;
                 }
@@ -109,7 +116,7 @@ public record BotLoadoutProfile(
         }
 
         boolean readyRanged = RangedCombatController.hasReadyRangedWeapon(bot);
-        WeaponCombatProfile mainProfile = WeaponCombatProfile.resolve(bot.getHeldItemMainhand());
+        WeaponCombatProfile mainProfile = WeaponCombatProfile.resolve(mainHand);
         return new BotLoadoutProfile(
                 bestSlot,
                 secondSlot,
@@ -120,5 +127,27 @@ public record BotLoadoutProfile(
                 hasHeal,
                 hasPearl,
                 mainProfile);
+    }
+
+    private static boolean isDistinctWeaponVariant(ItemStack a, ItemStack b) {
+        if (a.isEmpty() || b.isEmpty()) {
+            return true;
+        }
+        if (a.getItem() != b.getItem()) {
+            return true;
+        }
+        if (a.getHasSubtypes() && a.getMetadata() != b.getMetadata()) {
+            return true;
+        }
+        return !java.util.Objects.equals(a.getEnchantmentTagList(), b.getEnchantmentTagList());
+    }
+
+    private static boolean isEligibleMeleeWeapon(ItemStack stack) {
+        return !stack.isEmpty()
+                && !SrpCompat.isBookOfVengeance(stack)
+                && EquipmentSelector.isCombatWeapon(stack)
+                && EquipmentSelector.hasSafeDurability(stack)
+                && !EquipmentSelector.isBowItem(stack)
+                && WeaponCombatProfile.resolve(stack).getRole() != WeaponCombatProfile.CombatRole.RANGED;
     }
 }

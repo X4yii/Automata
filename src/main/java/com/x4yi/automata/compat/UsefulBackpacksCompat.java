@@ -107,6 +107,9 @@ public final class UsefulBackpacksCompat {
     }
 
     public static int getMaxConfiguredBackpackSlots() {
+        if (!isLoaded()) {
+            return 0;
+        }
         ensureReflection();
         if (valuesMethod != null && getCountMethod != null) {
             try {

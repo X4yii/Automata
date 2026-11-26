@@ -179,6 +179,9 @@ public final class LogisticsService {
         };
         for (net.minecraft.inventory.EntityEquipmentSlot slot : armorSlots) {
             ItemStack current = bot.getItemStackFromSlot(slot);
+            if (com.x4yi.automata.compat.flight.FlightProviderRegistry.isFlightItem(current)) {
+                continue;
+            }
             float currentScore = getEffectiveArmorScore(current, slot);
             int bestIdx = -1;
             float bestScore = currentScore + 0.01F;
@@ -211,32 +214,74 @@ public final class LogisticsService {
                 }
             }
         }
-        if (bot.getHeldItemOffhand().isEmpty()
-                && !com.x4yi.automata.compat.ModCompatBridge.isTwoHandedWeapon(bot.getHeldItemMainhand())) {
+        if (!com.x4yi.automata.compat.ModCompatBridge.isTwoHandedWeapon(bot.getHeldItemMainhand())) {
+            IItemHandlerModifiable botInv = bot.getInventory().getCombinedInventory();
+            boolean hasTotem = bot.getHeldItemOffhand().getItem() == net.minecraft.init.Items.TOTEM_OF_UNDYING
+                    || hasItemMatching(botInv, s -> s.getItem() == net.minecraft.init.Items.TOTEM_OF_UNDYING);
+            boolean hasShield = (EquipmentSelector.isShieldItem(bot.getHeldItemOffhand())
+                            && EquipmentSelector.hasSafeDurability(bot.getHeldItemOffhand()))
+                    || hasItemMatching(botInv, s -> EquipmentSelector.isShieldItem(s) && EquipmentSelector.hasSafeDurability(s));
             boolean allowTorch = com.x4yi.automata.config.AutomataConfig.preferTorchOffhandForDynamicLightOwners
                     && com.x4yi.automata.world.OwnerCapabilityRegistry.hasDynamicLights(bot.getOwnerUuid());
-            int torchIdx = -1;
-            for (int i = 0; i < chest.getSlots(); i++) {
-                ItemStack candidate = chest.getStackInSlot(i);
-                if (!candidate.isEmpty()
-                        && (candidate.getItem() == net.minecraft.init.Items.TOTEM_OF_UNDYING
-                                || EquipmentSelector.isShieldItem(candidate))) {
+            boolean hasTorch = OffhandPolicy.isTorchItem(bot.getHeldItemOffhand())
+                    || hasItemMatching(botInv, OffhandPolicy::isTorchItem);
+            boolean pulledUtility = false;
+            if (!hasTotem || !hasShield || (allowTorch && !hasTorch)) {
+                for (int i = 0; i < chest.getSlots(); i++) {
+                    ItemStack candidate = chest.getStackInSlot(i);
+                    if (candidate.isEmpty()) {
+                        continue;
+                    }
+                    boolean want = (!hasTotem && candidate.getItem() == net.minecraft.init.Items.TOTEM_OF_UNDYING)
+                            || (!hasShield && EquipmentSelector.isShieldItem(candidate)
+                                    && EquipmentSelector.hasSafeDurability(candidate))
+                            || (allowTorch && !hasTorch && OffhandPolicy.isTorchItem(candidate));
+                    if (!want) {
+                        continue;
+                    }
+                    ItemStack sim = ItemHandlerHelper.insertItemStacked(botInv, candidate.copy().splitStack(1), true);
+                    if (!sim.isEmpty()) {
+                        continue;
+                    }
                     ItemStack extracted = chest.extractItem(i, 1, false);
                     if (!extracted.isEmpty()) {
-                        bot.setHeldItem(net.minecraft.util.EnumHand.OFF_HAND, extracted);
+                        ItemStack rem = ItemHandlerHelper.insertItemStacked(botInv, extracted, false);
+                        if (!rem.isEmpty()) {
+                            bot.entityDropItem(rem, 0.0F);
+                        }
+                        if (extracted.getItem() == net.minecraft.init.Items.TOTEM_OF_UNDYING) {
+                            hasTotem = true;
+                        } else if (EquipmentSelector.isShieldItem(extracted)) {
+                            hasShield = true;
+                        } else if (OffhandPolicy.isTorchItem(extracted)) {
+                            hasTorch = true;
+                        }
+                        pulledUtility = true;
                         changed = true;
-                        torchIdx = -1;
-                        break;
                     }
-                } else if (allowTorch && torchIdx < 0 && OffhandPolicy.isTorchItem(candidate)) {
-                    torchIdx = i;
                 }
             }
-            if (torchIdx >= 0) {
-                ItemStack extracted = chest.extractItem(torchIdx, 1, false);
-                if (!extracted.isEmpty()) {
-                    bot.setHeldItem(net.minecraft.util.EnumHand.OFF_HAND, extracted);
-                    changed = true;
+            if (pulledUtility) {
+                long worldTime = bot.world != null ? bot.world.getTotalWorldTime() : 0L;
+                OffhandPolicy.applyOffhand(bot, false, worldTime);
+            }
+        }
+        if (com.x4yi.automata.compat.BaublesCompat.isLoaded()) {
+            net.minecraftforge.items.IItemHandlerModifiable baubles = bot.getInventory().getBaublesInventory();
+            for (int bSlot = 0; bSlot < baubles.getSlots(); bSlot++) {
+                if (!baubles.getStackInSlot(bSlot).isEmpty()) {
+                    continue;
+                }
+                for (int i = 0; i < chest.getSlots(); i++) {
+                    ItemStack candidate = chest.getStackInSlot(i);
+                    if (!candidate.isEmpty() && com.x4yi.automata.compat.BaublesCompat.canEquipInSlot(candidate, bSlot, bot)) {
+                        ItemStack extracted = chest.extractItem(i, 1, false);
+                        if (!extracted.isEmpty()) {
+                            baubles.setStackInSlot(bSlot, extracted);
+                            changed = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -252,15 +297,25 @@ public final class LogisticsService {
                 || com.x4yi.automata.api.AutomatonBuiltInJobs.AGGRESSIVE_GUARD.equals(jobId)
                 || com.x4yi.automata.api.AutomatonBuiltInJobs.ROAM.equals(jobId);
         if (combatTask) {
-            double bestOwned = Math.max(0.0D, SquadSupplyService.scoreWeapon(bot.getHeldItemMainhand()));
+            double bestOwned = Math.max(0.0D, EquipmentSelector.scoreMeleeWeapon(bot.getHeldItemMainhand()));
             IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
             for (int i = 0; i < inv.getSlots(); i++) {
-                bestOwned = Math.max(bestOwned, SquadSupplyService.scoreWeapon(inv.getStackInSlot(i)));
+                ItemStack owned = inv.getStackInSlot(i);
+                if (!owned.isEmpty() && EquipmentSelector.isCombatWeapon(owned) && EquipmentSelector.hasSafeDurability(owned)) {
+                    bestOwned = Math.max(bestOwned, EquipmentSelector.scoreMeleeWeapon(owned));
+                }
             }
             int bestChestIdx = -1;
-            double bestChestScore = bestOwned <= 0.0D ? 0.0D : bestOwned + 0.5D;
+            double bestChestScore = bestOwned <= 1.0D ? 1.0D : bestOwned + 0.5D;
             for (int i = 0; i < chest.getSlots(); i++) {
-                double score = SquadSupplyService.scoreWeapon(chest.getStackInSlot(i));
+                ItemStack candidate = chest.getStackInSlot(i);
+                if (candidate.isEmpty()
+                        || !EquipmentSelector.isCombatWeapon(candidate)
+                        || !EquipmentSelector.hasSafeDurability(candidate)
+                        || com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(candidate)) {
+                    continue;
+                }
+                double score = EquipmentSelector.scoreMeleeWeapon(candidate);
                 if (score > bestChestScore) {
                     bestChestScore = score;
                     bestChestIdx = i;
@@ -272,7 +327,11 @@ public final class LogisticsService {
                     ItemStack prevMain = bot.getHeldItemMainhand().copy();
                     bot.setHeldItem(net.minecraft.util.EnumHand.MAIN_HAND, extracted);
                     if (!prevMain.isEmpty()) {
-                        ItemStack rem = SquadSupplyService.scoreWeapon(prevMain) > 0.0D
+                        boolean weakerMelee = EquipmentSelector.isCombatWeapon(prevMain)
+                                && !com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(prevMain)
+                                && !EquipmentSelector.isBowItem(prevMain)
+                                && EquipmentSelector.scoreMeleeWeapon(prevMain) < EquipmentSelector.scoreMeleeWeapon(extracted);
+                        ItemStack rem = weakerMelee
                                 ? ItemHandlerHelper.insertItemStacked(chest, prevMain, false)
                                 : ItemHandlerHelper.insertItemStacked(inv, prevMain, false);
                         if (!rem.isEmpty()) {
@@ -500,25 +559,33 @@ public final class LogisticsService {
         AutomatonTaskConfig cfg = ctx.getTaskConfig();
         boolean keptFood = false;
         boolean keptBlock = false;
+        boolean keptWaterBucket = bot.getHeldItemMainhand().getItem() == net.minecraft.init.Items.WATER_BUCKET
+                || bot.getHeldItemOffhand().getItem() == net.minecraft.init.Items.WATER_BUCKET;
         boolean movedAny = false;
         for (int i = 0; i < main.getSlots(); i++) {
             ItemStack stack = main.getStackInSlot(i);
             if (stack.isEmpty()) {
                 continue;
             }
-            boolean isFood = stack.getItem() instanceof ItemFood;
-            boolean isBlock = stack.getItem() instanceof ItemBlock;
-            boolean keep = InventoryManagerService.shouldKeepItem(
+            boolean isFood = com.x4yi.automata.inventory.AutomatonInventory.scoreFood(stack) > 0.0F;
+            boolean isBlock = cfg.isAllowScaffolding()
+                    && com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(stack);
+            boolean isWaterBucket = stack.getItem() == net.minecraft.init.Items.WATER_BUCKET;
+            boolean keep = BotInventoryPolicy.shouldKeepItem(
                     stack,
                     cfg.getJobId(),
                     cfg.isAllowScaffolding(),
                     isFood && !keptFood,
-                    isBlock && !keptBlock);
+                    isBlock && !keptBlock,
+                    isWaterBucket && !keptWaterBucket);
             if (isFood && !keptFood) {
                 keptFood = true;
             }
             if (isBlock && !keptBlock) {
                 keptBlock = true;
+            }
+            if (isWaterBucket && !keptWaterBucket) {
+                keptWaterBucket = true;
             }
             if (keep) {
                 continue;
@@ -536,24 +603,31 @@ public final class LogisticsService {
     static boolean hasDepositableItems(IItemHandler main, AutomatonTaskConfig cfg) {
         boolean keptFood = false;
         boolean keptBlock = false;
+        boolean keptWaterBucket = false;
         for (int i = 0; i < main.getSlots(); i++) {
             ItemStack stack = main.getStackInSlot(i);
             if (stack.isEmpty()) {
                 continue;
             }
-            boolean isFood = stack.getItem() instanceof ItemFood;
-            boolean isBlock = stack.getItem() instanceof ItemBlock;
-            boolean keep = InventoryManagerService.shouldKeepItem(
+            boolean isFood = com.x4yi.automata.inventory.AutomatonInventory.scoreFood(stack) > 0.0F;
+            boolean isBlock = cfg.isAllowScaffolding()
+                    && com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(stack);
+            boolean isWaterBucket = stack.getItem() == net.minecraft.init.Items.WATER_BUCKET;
+            boolean keep = BotInventoryPolicy.shouldKeepItem(
                     stack,
                     cfg.getJobId(),
                     cfg.isAllowScaffolding(),
                     isFood && !keptFood,
-                    isBlock && !keptBlock);
+                    isBlock && !keptBlock,
+                    isWaterBucket && !keptWaterBucket);
             if (isFood && !keptFood) {
                 keptFood = true;
             }
             if (isBlock && !keptBlock) {
                 keptBlock = true;
+            }
+            if (isWaterBucket && !keptWaterBucket) {
+                keptWaterBucket = true;
             }
             if (!keep) {
                 return true;

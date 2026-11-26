@@ -53,15 +53,36 @@ public final class EquipmentSelector {
                 && (stack.getItem() instanceof ItemShield || stack.getItemUseAction() == EnumAction.BLOCK);
     }
 
+    public static boolean isWeaponIgnored(ItemStack stack) {
+        if (stack.isEmpty()) {
+            return false;
+        }
+        com.x4yi.automata.config.IntegrationOverrides.WeaponOverride ov =
+                com.x4yi.automata.config.IntegrationOverrides.getWeaponOverride(stack.getItem().getRegistryName());
+        return ov != null && ov.ignore();
+    }
+
     public static boolean isBowItem(ItemStack stack) {
-        return !stack.isEmpty()
-                && (stack.getItem() instanceof ItemBow
-                        || stack.getItemUseAction() == EnumAction.BOW
-                        || com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesRangedItem(stack));
+        if (stack.isEmpty() || isWeaponIgnored(stack)) {
+            return false;
+        }
+        com.x4yi.automata.config.IntegrationOverrides.WeaponOverride ov =
+                com.x4yi.automata.config.IntegrationOverrides.getWeaponOverride(stack.getItem().getRegistryName());
+        if (ov != null) {
+            if ("melee".equalsIgnoreCase(ov.useMode())) {
+                return false;
+            }
+            if ("ranged".equalsIgnoreCase(ov.useMode()) || "beam".equalsIgnoreCase(ov.useMode())) {
+                return true;
+            }
+        }
+        return stack.getItem() instanceof ItemBow
+                || stack.getItemUseAction() == EnumAction.BOW
+                || com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesRangedItem(stack);
     }
 
     public static boolean isCombatWeapon(ItemStack stack) {
-        if (stack.isEmpty()) {
+        if (stack.isEmpty() || isWeaponIgnored(stack)) {
             return false;
         }
         Item item = stack.getItem();
@@ -158,13 +179,18 @@ public final class EquipmentSelector {
         }
         IItemHandlerModifiable inv = automaton.getInventory().getCombinedInventory();
         ItemStack current = automaton.getHeldItemMainhand();
-        boolean currentSafe = hasSafeDurability(current);
+        boolean currentSafe = hasSafeDurability(current)
+                && !isWeaponIgnored(current)
+                && !com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(current);
         double bestScore = currentSafe ? scoreMeleeWeapon(current) : -1.0D;
         int bestSlot = -1;
 
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack candidate = inv.getStackInSlot(i);
-            if (candidate.isEmpty() || !hasSafeDurability(candidate)) {
+            if (candidate.isEmpty()
+                    || !hasSafeDurability(candidate)
+                    || isWeaponIgnored(candidate)
+                    || com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(candidate)) {
                 continue;
             }
             double score = scoreMeleeWeapon(candidate);
@@ -204,7 +230,12 @@ public final class EquipmentSelector {
     public static double estimateBestNonBookWeaponDamage(EntityAutomaton automaton) {
         double best = 2.0D;
         ItemStack main = automaton.getHeldItemMainhand();
-        if (!main.isEmpty() && !com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(main) && hasSafeDurability(main)) {
+        if (!main.isEmpty()
+                && !com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(main)
+                && !isBowItem(main)
+                && isCombatWeapon(main)
+                && !isWeaponIgnored(main)
+                && hasSafeDurability(main)) {
             best = Math.max(best, getAttackDamage(main));
         }
         IItemHandlerModifiable inv = automaton.getInventory().getCombinedInventory();
@@ -212,7 +243,9 @@ public final class EquipmentSelector {
             ItemStack candidate = inv.getStackInSlot(i);
             if (!candidate.isEmpty()
                     && !com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(candidate)
+                    && !isBowItem(candidate)
                     && isCombatWeapon(candidate)
+                    && !isWeaponIgnored(candidate)
                     && hasSafeDurability(candidate)) {
                 best = Math.max(best, getAttackDamage(candidate));
             }
@@ -228,7 +261,9 @@ public final class EquipmentSelector {
         ItemStack current = automaton.getHeldItemMainhand();
         boolean currentValid = !current.isEmpty()
                 && !com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(current)
+                && !isBowItem(current)
                 && isCombatWeapon(current)
+                && !isWeaponIgnored(current)
                 && hasSafeDurability(current);
         double bestScore = currentValid ? scoreMeleeWeapon(current) : -1.0D;
         int bestSlot = -1;
@@ -236,6 +271,7 @@ public final class EquipmentSelector {
             ItemStack candidate = inv.getStackInSlot(i);
             if (candidate.isEmpty()
                     || com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(candidate)
+                    || isBowItem(candidate)
                     || !isCombatWeapon(candidate)
                     || !hasSafeDurability(candidate)) {
                 continue;
@@ -281,17 +317,30 @@ public final class EquipmentSelector {
     }
 
     public static double scoreMeleeWeapon(ItemStack stack) {
-        if (com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(stack)) {
-            return 22.0D;
+        if (isWeaponIgnored(stack)) {
+            return -1.0D;
         }
-        if (com.x4yi.automata.compat.SpartanWeaponryCompat.isBoomerang(stack)
+        com.x4yi.automata.config.IntegrationOverrides.WeaponOverride ov =
+                com.x4yi.automata.config.IntegrationOverrides.getWeaponOverride(stack.getItem().getRegistryName());
+        boolean forcedMelee = ov != null && "melee".equalsIgnoreCase(ov.useMode());
+        boolean forcedRanged = ov != null
+                && ("ranged".equalsIgnoreCase(ov.useMode())
+                        || "beam".equalsIgnoreCase(ov.useMode())
+                        || "throw".equalsIgnoreCase(ov.useMode())
+                        || ("auto".equalsIgnoreCase(ov.useMode())
+                                && ov.fuelItemId() != null
+                                && !ov.fuelItemId().isEmpty()));
+        if (com.x4yi.automata.compat.SrpCompat.isBookOfVengeance(stack)) {
+            return 0.5D;
+        }
+        if (forcedRanged || (!forcedMelee && (com.x4yi.automata.compat.SpartanWeaponryCompat.isBoomerang(stack)
                 || com.x4yi.automata.compat.SpartanWeaponryCompat.isCrossbow(stack)
                 || com.x4yi.automata.compat.SpartanWeaponryCompat.isThrowableWeapon(stack)
-                || com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesRangedItem(stack)) {
+                || com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesRangedItem(stack)))) {
             return 1.0D;
         }
         double dmg = getAttackDamage(stack);
-        if (dmg <= 1.0D && !isCombatWeapon(stack)) {
+        if (dmg <= 1.0D && !forcedMelee && !isCombatWeapon(stack)) {
             return 1.0D;
         }
         double speedMod = com.x4yi.automata.compat.SpartanWeaponryCompat.getAttackSpeedModifier(stack);
@@ -299,8 +348,11 @@ public final class EquipmentSelector {
         double dpsFactor = 0.55D + Math.min(2.4D, attacksPerSec * 0.30D);
         double quickBonus = com.x4yi.automata.compat.ModdedWeaponCompat.isRapidSpamWeapon(stack) ? 2.5D : 0.0D;
         double srpBonus = com.x4yi.automata.compat.SrpCompat.isSrpSentientOrLivingWeapon(stack) ? 1.5D : 0.0D;
+        double reachBonus = Math.max(
+                com.x4yi.automata.compat.SpartanWeaponryCompat.getReachBonus(stack),
+                ov != null ? Math.max(0.0D, ov.reachBonus()) : 0.0D);
         return dmg * dpsFactor
-                + com.x4yi.automata.compat.SpartanWeaponryCompat.getReachBonus(stack) * 1.25D
+                + reachBonus * 1.25D
                 + quickBonus
                 + srpBonus;
     }
@@ -334,14 +386,14 @@ public final class EquipmentSelector {
             return true;
         }
         if (item instanceof ItemPotion && !(item instanceof ItemSplashPotion)) {
+            if (!needsHeal) {
+                return false;
+            }
             for (PotionEffect effect : PotionUtils.getEffectsFromStack(stack)) {
-                if (needsHeal
-                        && (effect.getPotion() == MobEffects.INSTANT_HEALTH
-                                || effect.getPotion() == MobEffects.REGENERATION
-                                || effect.getPotion() == MobEffects.ABSORPTION)) {
-                    return true;
-                }
-                if (!effect.getPotion().isBadEffect() && needsHeal) {
+                if (effect.getPotion() == MobEffects.INSTANT_HEALTH
+                        || effect.getPotion() == MobEffects.REGENERATION
+                        || effect.getPotion() == MobEffects.ABSORPTION
+                        || effect.getPotion() == MobEffects.RESISTANCE) {
                     return true;
                 }
             }
@@ -379,8 +431,7 @@ public final class EquipmentSelector {
                 && (path.contains("heal")
                         || path.contains("medkit")
                         || path.contains("bandage")
-                        || path.contains("elixir")
-                        || path.contains("potion"))) {
+                        || path.contains("elixir"))) {
             return true;
         }
         return false;

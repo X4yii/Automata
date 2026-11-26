@@ -41,7 +41,6 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
     private final EntityAutomaton bot;
     private final AutomatonGuiState state;
 
-    private final List<GuiSlot> allGuiSlots = new ArrayList<>();
     private final List<GuiButton> navButtons = new ArrayList<>();
     private final List<GuiComponent> tabViews = new ArrayList<>();
     private OverviewTabView overviewTab;
@@ -68,7 +67,6 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
 
     @Override
     protected void initComponents() {
-        allGuiSlots.clear();
         navButtons.clear();
         tabViews.clear();
 
@@ -105,7 +103,6 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
                 container,
                 bot,
                 state,
-                allGuiSlots,
                 this::sendActionToServer,
                 this::refreshSnapshot,
                 this::syncAttachedBackpackDrawer);
@@ -139,6 +136,14 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
         updateHeaderStatus();
         updateHeaderBars();
         refreshSnapshot();
+    }
+
+    @Override
+    public void updateScreen() {
+        super.updateScreen();
+        if (overviewTab != null && activeTabIndex == 0) {
+            overviewTab.pollLiveBackpackSlot();
+        }
     }
 
     @Override

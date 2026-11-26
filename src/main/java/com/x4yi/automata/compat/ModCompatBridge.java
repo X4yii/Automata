@@ -111,19 +111,17 @@ public final class ModCompatBridge {
         if (entity == null) {
             return TacticalDirective.DEFAULT;
         }
-        ResourceLocation key = EntityList.getKey(entity);
+        return resolveTacticalDirective(entity, EntityList.getKey(entity));
+    }
+
+    public static TacticalDirective resolveTacticalDirective(@Nullable Entity entity, @Nullable ResourceLocation key) {
+        if (entity == null) {
+            return TacticalDirective.DEFAULT;
+        }
         com.x4yi.automata.config.IntegrationOverrides.EntityTacticOverride ov =
                 com.x4yi.automata.config.IntegrationOverrides.getEntityOverride(key);
         if (ov != null) {
-            return new TacticalDirective(
-                    ov.preferredMinRange() * ov.preferredMinRange(),
-                    ov.preferredMaxRange() * ov.preferredMaxRange(),
-                    ov.waitForLandingWhenMelee(),
-                    ov.fleeWhenSwelling(),
-                    ov.prioritizeCritOnLanding(),
-                    ov.highPriorityFocus(),
-                    ov.avoidMeleeRush(),
-                    ov.threatWeightMultiplier());
+            return ov.directive();
         }
         if (!SrpCompat.isSrpLoaded()) {
             return TacticalDirective.DEFAULT;

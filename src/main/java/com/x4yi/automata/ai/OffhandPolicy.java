@@ -1,9 +1,5 @@
 package com.x4yi.automata.ai;
 
-import java.util.WeakHashMap;
-
-import javax.annotation.Nullable;
-
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockContainer;
 import net.minecraft.init.Blocks;
@@ -21,23 +17,19 @@ import com.x4yi.automata.config.AutomataConfig;
 import com.x4yi.automata.entity.EntityAutomaton;
 import com.x4yi.automata.world.OwnerCapabilityRegistry;
 
-/**
- * Centralized offhand selection policy for automata:
- * 1) Two-handed weapon -> empty offhand
- * 2) Active combat / recent threat -> shield
- * 3) Outside combat (after hysteresis) -> keep totem if held, else torch if owner has dynamic lights
- */
 public final class OffhandPolicy {
 
     public enum DesiredOffhand {
         EMPTY_TWO_HANDED,
+        TOTEM,
         SHIELD,
         TORCH,
         KEEP_CURRENT
     }
 
     public static final long COMBAT_TO_TORCH_HYSTERESIS_TICKS = 60L;
-    private static final WeakHashMap<EntityAutomaton, Long> LAST_THREAT_TICK = new WeakHashMap<>();
+    public static final int MIN_OFFHAND_TORCH_LIGHT_VALUE = 8;
+    public static final float LOW_HP_TOTEM_RATIO = 0.40F;
 
     private OffhandPolicy() {}
 
@@ -48,11 +40,42 @@ public final class OffhandPolicy {
             boolean hasTotemInOffhand,
             boolean torchEnabledForOwner,
             boolean hasTorch) {
+        return evaluateDesired(
+                twoHandedMainhand,
+                inCombatOrHysteresis,
+                false,
+                hasShield,
+                hasTotemInOffhand,
+                false,
+                false,
+                torchEnabledForOwner,
+                hasTorch);
+    }
+
+    public static DesiredOffhand evaluateDesired(
+            boolean twoHandedMainhand,
+            boolean inCombatOrHysteresis,
+            boolean lowHealthForTotem,
+            boolean hasShield,
+            boolean hasTotemInOffhand,
+            boolean hasTotemInInventory,
+            boolean offhandEmpty,
+            boolean torchEnabledForOwner,
+            boolean hasTorch) {
         if (twoHandedMainhand) {
             return DesiredOffhand.EMPTY_TWO_HANDED;
         }
+        if (lowHealthForTotem && hasTotemInInventory && !hasTotemInOffhand) {
+            return DesiredOffhand.TOTEM;
+        }
         if (inCombatOrHysteresis) {
-            return hasShield ? DesiredOffhand.SHIELD : DesiredOffhand.KEEP_CURRENT;
+            if (hasTotemInOffhand) {
+                return DesiredOffhand.KEEP_CURRENT;
+            }
+            if (hasShield) {
+                return DesiredOffhand.SHIELD;
+            }
+            return offhandEmpty && hasTotemInInventory ? DesiredOffhand.TOTEM : DesiredOffhand.KEEP_CURRENT;
         }
         if (hasTotemInOffhand) {
             return DesiredOffhand.KEEP_CURRENT;
@@ -60,48 +83,75 @@ public final class OffhandPolicy {
         if (torchEnabledForOwner && hasTorch) {
             return DesiredOffhand.TORCH;
         }
+        if (offhandEmpty) {
+            if (hasTotemInInventory) {
+                return DesiredOffhand.TOTEM;
+            }
+            if (hasShield) {
+                return DesiredOffhand.SHIELD;
+            }
+        }
         return DesiredOffhand.KEEP_CURRENT;
     }
 
     public static void noteCombatThreat(EntityAutomaton bot, long worldTime) {
-        LAST_THREAT_TICK.put(bot, worldTime);
+        bot.setLastOffhandThreatTick(worldTime);
     }
 
     public static boolean isInCombatOrHysteresis(EntityAutomaton bot, boolean activeThreat, long worldTime) {
         if (activeThreat) {
-            LAST_THREAT_TICK.put(bot, worldTime);
+            bot.setLastOffhandThreatTick(worldTime);
             return true;
         }
-        Long last = LAST_THREAT_TICK.get(bot);
-        return last != null && (worldTime - last) < COMBAT_TO_TORCH_HYSTERESIS_TICKS;
+        long last = bot.getLastOffhandThreatTick();
+        if (last == Long.MIN_VALUE) {
+            return false;
+        }
+        if (worldTime < last) {
+            bot.resetLastOffhandThreatTick();
+            return false;
+        }
+        return (worldTime - last) < COMBAT_TO_TORCH_HYSTERESIS_TICKS;
     }
 
     public static void clearBotState(EntityAutomaton bot) {
-        LAST_THREAT_TICK.remove(bot);
+        bot.resetLastOffhandThreatTick();
     }
 
     public static void applyOffhand(EntityAutomaton bot, boolean activeThreat, long worldTime) {
         boolean twoHanded = ModCompatBridge.isTwoHandedWeapon(bot.getHeldItemMainhand());
         boolean inCombat = isInCombatOrHysteresis(bot, activeThreat, worldTime);
+        boolean lowHp = bot.getHealthRatio() <= LOW_HP_TOTEM_RATIO;
         ItemStack currentOff = bot.getHeldItemOffhand();
         boolean hasTotemOff = !currentOff.isEmpty() && currentOff.getItem() == Items.TOTEM_OF_UNDYING;
         boolean torchForOwner = AutomataConfig.preferTorchOffhandForDynamicLightOwners
                 && OwnerCapabilityRegistry.hasDynamicLights(bot.getOwnerUuid());
 
-        int shieldSlot = EquipmentSelector.isShieldItem(currentOff) ? -2 : findShieldSlot(bot);
+        boolean holdingSafeShield = EquipmentSelector.isShieldItem(currentOff)
+                && EquipmentSelector.hasSafeDurability(currentOff);
+        int shieldSlot = holdingSafeShield ? -2 : findShieldSlot(bot);
+        int totemSlot = hasTotemOff ? -2 : findTotemSlot(bot);
         int torchSlot = isTorchItem(currentOff) ? -2 : (torchForOwner ? findTorchSlot(bot) : -1);
 
         DesiredOffhand desired = evaluateDesired(
                 twoHanded,
                 inCombat,
+                lowHp,
                 shieldSlot != -1,
                 hasTotemOff,
+                totemSlot >= 0,
+                currentOff.isEmpty(),
                 torchForOwner,
                 torchSlot != -1);
 
         switch (desired) {
             case EMPTY_TWO_HANDED:
                 unequipOffhand(bot);
+                break;
+            case TOTEM:
+                if (totemSlot >= 0) {
+                    swapOffhandWithSlot(bot, totemSlot);
+                }
                 break;
             case SHIELD:
                 if (shieldSlot >= 0) {
@@ -119,20 +169,22 @@ public final class OffhandPolicy {
         }
     }
 
-    public static void unequipOffhand(EntityAutomaton bot) {
+    public static boolean unequipOffhand(EntityAutomaton bot) {
         ItemStack off = bot.getHeldItemOffhand();
         if (off.isEmpty()) {
-            return;
+            return true;
+        }
+        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
+        ItemStack simRem = ItemHandlerHelper.insertItemStacked(inv, off.copy(), true);
+        if (!simRem.isEmpty()) {
+            return false;
         }
         if (bot.isHandActive() && bot.getActiveHand() == EnumHand.OFF_HAND) {
             bot.resetActiveHand();
         }
-        ItemStack remainder = ItemHandlerHelper.insertItemStacked(
-                bot.getInventory().getCombinedInventory(), off.copy(), false);
-        bot.setHeldItem(EnumHand.OFF_HAND, ItemStack.EMPTY);
-        if (!remainder.isEmpty()) {
-            bot.entityDropItem(remainder, 0.0F);
-        }
+        ItemStack remainder = ItemHandlerHelper.insertItemStacked(inv, off.copy(), false);
+        bot.setHeldItem(EnumHand.OFF_HAND, remainder);
+        return remainder.isEmpty();
     }
 
     public static boolean isTorchItem(ItemStack stack) {
@@ -157,7 +209,8 @@ public final class OffhandPolicy {
             if (block instanceof BlockContainer || AutomataConfig.isBlockBlacklisted(block)) {
                 return false;
             }
-            return block.getDefaultState().getLightValue() > 0 && !block.getDefaultState().isFullCube();
+            return block.getDefaultState().getLightValue() >= MIN_OFFHAND_TORCH_LIGHT_VALUE
+                    && !block.getDefaultState().isFullCube();
         }
         return false;
     }
@@ -165,7 +218,19 @@ public final class OffhandPolicy {
     private static int findShieldSlot(EntityAutomaton bot) {
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
-            if (EquipmentSelector.isShieldItem(inv.getStackInSlot(i))) {
+            ItemStack candidate = inv.getStackInSlot(i);
+            if (EquipmentSelector.isShieldItem(candidate) && EquipmentSelector.hasSafeDurability(candidate)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findTotemSlot(EntityAutomaton bot) {
+        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
+        for (int i = 0; i < inv.getSlots(); i++) {
+            ItemStack candidate = inv.getStackInSlot(i);
+            if (!candidate.isEmpty() && candidate.getItem() == Items.TOTEM_OF_UNDYING) {
                 return i;
             }
         }
@@ -182,25 +247,47 @@ public final class OffhandPolicy {
         return -1;
     }
 
+    private static boolean canStoreOffhandSafely(IItemHandlerModifiable inv, ItemStack prevOff, int sourceSlot) {
+        if (prevOff.isEmpty()) {
+            return true;
+        }
+        ItemStack slotStack = inv.getStackInSlot(sourceSlot);
+        if (slotStack.getCount() <= 1 && inv.isItemValid(sourceSlot, prevOff)) {
+            return true;
+        }
+        return ItemHandlerHelper.insertItemStacked(inv, prevOff.copy(), true).isEmpty();
+    }
+
     private static void swapOffhandWithSlot(EntityAutomaton bot, int slot) {
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         ItemStack prevOff = bot.getHeldItemOffhand().copy();
+        if (!canStoreOffhandSafely(inv, prevOff, slot)) {
+            return;
+        }
         ItemStack extracted = inv.extractItem(slot, 1, false);
         if (extracted.isEmpty()) {
             return;
+        }
+        if (!prevOff.isEmpty()) {
+            ItemStack rem = inv.insertItem(slot, prevOff, false);
+            if (!rem.isEmpty()) {
+                rem = ItemHandlerHelper.insertItemStacked(inv, rem, false);
+            }
+            if (!rem.isEmpty()) {
+                ItemStack putBack = inv.insertItem(slot, extracted, false);
+                if (!putBack.isEmpty()) {
+                    putBack = ItemHandlerHelper.insertItemStacked(inv, putBack, false);
+                    if (!putBack.isEmpty()) {
+                        bot.entityDropItem(putBack, 0.0F);
+                    }
+                }
+                bot.setHeldItem(EnumHand.OFF_HAND, rem);
+                return;
+            }
         }
         if (bot.isHandActive() && bot.getActiveHand() == EnumHand.OFF_HAND) {
             bot.resetActiveHand();
         }
         bot.setHeldItem(EnumHand.OFF_HAND, extracted);
-        if (!prevOff.isEmpty()) {
-            ItemStack rem = inv.insertItem(slot, prevOff, false);
-            if (!rem.isEmpty()) {
-                rem = ItemHandlerHelper.insertItemStacked(inv, rem, false);
-                if (!rem.isEmpty()) {
-                    bot.entityDropItem(rem, 0.0F);
-                }
-            }
-        }
     }
 }

@@ -290,7 +290,8 @@ public class AutomatonBrain {
 
         if ((bot.onGround || bot.isInWater())
                 && !bot.isSneaking()
-                && !bot.isOnLadder()) {
+                && !bot.isOnLadder()
+                && !bot.isInActiveAquaticCombat()) {
             boolean isBuilding = context.getBlackboard().isBuilderClaiming(entityId, worldTime);
             double[] sep = separationScratch;
             if (!isBuilding && context.getBlackboard().computeYieldVector(
@@ -316,9 +317,13 @@ public class AutomatonBrain {
                 || immediateHazard
                 || activeBehavior == BrainBehavior.SURVIVAL
                 || context.getRevivingTargetId() >= 0;
+        long lastEngaged = context.getCombatTacticsState().lastEngagedTick;
+        boolean recentlyEngaged = lastEngaged >= 0L
+                && worldTime >= lastEngaged
+                && (worldTime - lastEngaged) <= 10L;
         boolean combatBehaviorActive = activeBehavior == BrainBehavior.ACTIVE_JOB
                 || activeBehavior == BrainBehavior.SELF_DEFENSE
-                || (worldTime - context.getCombatTacticsState().lastEngagedTick <= 10L);
+                || recentlyEngaged;
         if (!survivalLockout
                 && (bot.isEating()
                         || bot.getRevengeTarget() != null
@@ -374,7 +379,10 @@ public class AutomatonBrain {
             desired = AutomatonBuiltInJobs.IDLE;
         }
         if (!desired.equals(activeJobId)) {
+            CombatJobSupport.clearCombatLeash(context);
+            CombatJobSupport.clearActiveTarget(context, bot);
             CombatJobSupport.cancelBowDraw(bot);
+            context.stopNavigation();
             bot.clearNeededTool();
             IAutomatonJob previous = jobs.get(activeJobId);
             if (previous != null) {
@@ -391,7 +399,7 @@ public class AutomatonBrain {
             return true;
         }
         double radius = Math.max(16.0D, context.getTaskConfig().getCombatRadius());
-        return CombatJobSupport.findNearestTarget(context, bot.getPosition(), radius, e -> true) != null;
+        return CombatJobSupport.findNearestTarget(context, bot.getPosition(), radius, null) != null;
     }
 
     private boolean hasActiveRangedEngagement(EntityAutomaton bot) {
@@ -411,7 +419,7 @@ public class AutomatonBrain {
             }
         }
         double radius = Math.max(24.0D, context.getTaskConfig().getCombatRadius());
-        return CombatJobSupport.findNearestTarget(context, bot.getPosition(), radius, e -> true) != null;
+        return CombatJobSupport.findNearestTarget(context, bot.getPosition(), radius, null) != null;
     }
 
     boolean isOverrideOnBackoff(BrainBehavior behavior, long now) {
@@ -441,10 +449,17 @@ public class AutomatonBrain {
     }
 
     private void suspendForUnavailableOwner(EntityAutomaton bot) {
+        CombatJobSupport.clearActiveTarget(context, bot);
         CombatJobSupport.cancelBowDraw(bot);
         bot.clearNeededTool();
-        context.stopNavigation();
         context.resetMining();
+        if (!bot.onGround && com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
+            context.stopGroundNavigation();
+            bot.getFlightController().armGlideDescent();
+            com.x4yi.automata.ai.jobs.AerialCombatController.tickSafeGlideDescent(context, bot);
+        } else {
+            context.stopNavigation();
+        }
         if (!AutomatonBuiltInJobs.IDLE.equals(activeJobId)) {
             IAutomatonJob previous = jobs.get(activeJobId);
             if (previous != null) {

@@ -6,12 +6,12 @@ import javax.annotation.Nullable;
 
 import net.minecraft.block.material.Material;
 import net.minecraft.entity.Entity;
-import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 
 import com.x4yi.automata.ai.AutomatonAIContext;
 import com.x4yi.automata.compat.ModCompatBridge;
+import com.x4yi.automata.compat.flight.FlightProviderRegistry;
 import com.x4yi.automata.coordination.SquadBlackboard;
 import com.x4yi.automata.coordination.SquadBlackboard.HazardZoneAlert;
 import com.x4yi.automata.entity.EntityAutomaton;
@@ -21,6 +21,7 @@ public final class WavePredictionDodgeController {
     private static final double WAVE_SCAN_RADIUS = 12.0D;
     private static final double WINDUP_SCAN_RADIUS_SQ = 64.0D;
     private static final double LOOKAHEAD_DISTANCE = 14.0D;
+    private static final double GROUND_WAVE_MAX_DY = 3.5D;
 
     private WavePredictionDodgeController() {}
 
@@ -43,19 +44,22 @@ public final class WavePredictionDodgeController {
                 continue;
             }
             if (ModCompatBridge.isDirectionalGroundWave(entity)) {
-                double dSq = bot.getDistanceSq(entity);
                 double[] dir = resolveHorizontalDirection(entity, bot);
                 double corridorRadius = Math.max(1.8D, entity.width * 0.5D + bot.width * 0.5D + 1.25D);
                 board.reportHazardZone(
                         entity.getEntityId(),
                         entity.posX,
+                        entity.posY,
                         entity.posZ,
                         dir[0],
                         dir[1],
                         corridorRadius,
                         now,
                         15L);
-
+                if (!isWithinVerticalHazardBand(bot.posY, entity.posY)) {
+                    continue;
+                }
+                double dSq = bot.getDistanceSq(entity);
                 double[] escape = computeWaveEscapeVector(
                         bot.posX,
                         bot.posZ,
@@ -74,11 +78,13 @@ public final class WavePredictionDodgeController {
         }
 
         if (bestWave != null && bestEscape != null) {
-            applySprintEscape(ctx, bot, bestEscape[0], bestEscape[1]);
-            return true;
+            return applyEscape(ctx, bot, bestEscape[0], bestEscape[1], now);
         }
 
         for (HazardZoneAlert alert : board.getActiveHazardZones(now)) {
+            if (!isWithinVerticalHazardBand(bot.posY, alert.posY())) {
+                continue;
+            }
             double[] escape = computeWaveEscapeVector(
                     bot.posX,
                     bot.posZ,
@@ -89,14 +95,16 @@ public final class WavePredictionDodgeController {
                     alert.radius(),
                     bot.getEntityId());
             if (escape != null) {
-                applySprintEscape(ctx, bot, escape[0], escape[1]);
-                return true;
+                return applyEscape(ctx, bot, escape[0], escape[1], now);
             }
         }
 
         for (int i = 0, n = nearby.size(); i < n; i++) {
             Entity entity = nearby.get(i);
             if (!entity.isEntityAlive() || !ModCompatBridge.isCustomAoeAttacker(entity)) {
+                continue;
+            }
+            if (!isWithinVerticalHazardBand(bot.posY, entity.posY)) {
                 continue;
             }
             double dSq = bot.getDistanceSq(entity);
@@ -112,12 +120,15 @@ public final class WavePredictionDodgeController {
                         2.6D,
                         bot.getEntityId());
                 if (escape != null) {
-                    applySprintEscape(ctx, bot, escape[0], escape[1]);
-                    return true;
+                    return applyEscape(ctx, bot, escape[0], escape[1], now);
                 }
             }
         }
         return false;
+    }
+
+    public static boolean isWithinVerticalHazardBand(double botY, double hazardY) {
+        return Double.isNaN(hazardY) || Math.abs(botY - hazardY) <= GROUND_WAVE_MAX_DY;
     }
 
     @Nullable
@@ -188,13 +199,39 @@ public final class WavePredictionDodgeController {
         return new double[] {bot.posX - wave.posX, bot.posZ - wave.posZ};
     }
 
-    private static void applySprintEscape(AutomatonAIContext ctx, EntityAutomaton bot, double dirX, double dirZ) {
-        double nx = dirX;
-        double nz = dirZ;
-        if (!isStepSafe(bot, bot.posX + nx * 2.0D, bot.posZ + nz * 2.0D)
-                && isStepSafe(bot, bot.posX - nx * 2.0D, bot.posZ - nz * 2.0D)) {
-            nx = -nx;
-            nz = -nz;
+    private static final double[] DODGE_ANGLE_OFFSETS = {
+            0.0D, Math.PI, Math.PI * 0.25D, -Math.PI * 0.25D, Math.PI * 0.75D, -Math.PI * 0.75D
+    };
+
+    private static boolean applyEscape(AutomatonAIContext ctx, EntityAutomaton bot, double dirX, double dirZ, long now) {
+        if ((bot.isFlightActive() || !bot.onGround) && FlightProviderRegistry.canFly(bot)) {
+            ctx.stopGroundNavigation();
+            ctx.setUrgentMovement(true);
+            if (bot.isEating()) {
+                bot.cancelEating();
+            } else if (bot.isHandActive()) {
+                bot.resetActiveHand();
+            }
+            AerialCombatController.flyAwayAlongVector(ctx, bot, dirX, dirZ, now);
+            return true;
+        }
+        double baseAngle = Math.atan2(dirZ, dirX);
+        double safeNx = 0.0D;
+        double safeNz = 0.0D;
+        boolean foundSafe = false;
+        for (double offset : DODGE_ANGLE_OFFSETS) {
+            double ang = baseAngle + offset;
+            double candX = Math.cos(ang);
+            double candZ = Math.sin(ang);
+            if (isStepSafe(bot, bot.posX + candX * 2.0D, bot.posZ + candZ * 2.0D)) {
+                safeNx = candX;
+                safeNz = candZ;
+                foundSafe = true;
+                break;
+            }
+        }
+        if (!foundSafe) {
+            return false;
         }
         ctx.stopNavigation();
         ctx.setUrgentMovement(true);
@@ -203,18 +240,35 @@ public final class WavePredictionDodgeController {
         } else if (bot.isHandActive()) {
             bot.resetActiveHand();
         }
-        ctx.getMovement().moveDirectlyToward(bot.posX + nx * 3.5D, bot.posZ + nz * 3.5D, 1.30F, true);
+        ctx.getMovement().moveDirectlyToward(bot.posX + safeNx * 3.5D, bot.posZ + safeNz * 3.5D, 1.30F, true);
+        return true;
     }
 
-    private static boolean isStepSafe(EntityAutomaton bot, double x, double z) {
+    static boolean isStepSafe(EntityAutomaton bot, double x, double z) {
         BlockPos feet = new BlockPos(x, bot.posY, z);
-        BlockPos below = feet.down();
-        if (bot.world.getBlockState(below).getMaterial() == Material.LAVA
-                || bot.world.getBlockState(feet).getMaterial() == Material.LAVA) {
+        if (!bot.world.isBlockLoaded(feet)) {
             return false;
         }
-        return bot.world.getBlockState(below).getMaterial().isSolid()
-                || bot.world.getBlockState(below.down()).getMaterial().isSolid();
+        Material feetMat = bot.world.getBlockState(feet).getMaterial();
+        Material headMat = bot.world.getBlockState(feet.up()).getMaterial();
+        if (feetMat.blocksMovement()
+                || headMat.blocksMovement()
+                || feetMat == Material.LAVA
+                || feetMat == Material.FIRE
+                || headMat == Material.LAVA
+                || headMat == Material.FIRE) {
+            return false;
+        }
+        BlockPos below = feet.down();
+        Material belowMat = bot.world.getBlockState(below).getMaterial();
+        if (belowMat == Material.LAVA || belowMat == Material.FIRE) {
+            return false;
+        }
+        if (belowMat.isSolid()) {
+            return true;
+        }
+        BlockPos below2 = below.down();
+        Material below2Mat = bot.world.getBlockState(below2).getMaterial();
+        return below2Mat != Material.LAVA && below2Mat != Material.FIRE && below2Mat.isSolid();
     }
 }
-

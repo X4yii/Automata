@@ -132,20 +132,36 @@ public class MineJob implements IAutomatonJob {
         veinStallTicks = 0;
 
         bot.getChunkLoader().setExtraWorkChunk(target);
-        if (!JobBlockSupport.isWithinReach(bot, target)) {
+        boolean canStandToMine = bot.onGround || bot.isInWater() || bot.isOnLadder();
+        if (!JobBlockSupport.isWithinReach(bot, target) || !canStandToMine) {
             BlockPos stand = JobBlockSupport.findNearestStandingSpot(world, target);
             if (stand == null && ctx.getTaskConfig().isAllowScaffolding()) {
                 stand = JobBlockSupport.findScaffoldApproachSpot(world, bot, target);
             }
             if (stand == null
                     || ctx.isGoalOnCooldown(stand, now)
-                    || (bot.getDistanceSqToCenter(stand) <= 2.25D && !ctx.getMovement().hasActivePath())) {
+                    || (canStandToMine && bot.getDistanceSqToCenter(stand) <= 2.25D && !ctx.getMovement().hasActivePath())) {
                 blacklistTracker.blacklist(target, now);
                 JobBlockSupport.release(ctx, target);
                 cachedTarget = null;
                 return;
             }
-            ctx.requestPathTo(stand, true);
+            int scaffolds = com.x4yi.automata.ai.EquipmentSelector.countScaffoldBlocks(bot);
+            boolean allowBreak = com.x4yi.automata.config.AutomataConfig.allowTerrainModificationInPathing
+                    && ctx.getTaskConfig().isAllowBreakThrough();
+            boolean allowScaffold = com.x4yi.automata.config.AutomataConfig.allowTerrainModificationInPathing
+                    && ctx.getTaskConfig().isAllowScaffolding()
+                    && scaffolds > 0;
+            com.x4yi.automata.navigation.PathfindingSettings groundSettings = new com.x4yi.automata.navigation.PathfindingSettings(
+                    allowBreak,
+                    ctx.getTaskConfig().isAllowParkour(),
+                    allowScaffold,
+                    com.x4yi.automata.navigation.PathfindingSettings.DEFAULT_MAX_NODES,
+                    com.x4yi.automata.navigation.PathfindingSettings.DEFAULT_MAX_FALL,
+                    scaffolds,
+                    com.x4yi.automata.navigation.PathfindingSettings.DEFAULT_MAX_DURATION_NANOS,
+                    false);
+            ctx.requestPathTo(stand, true, groundSettings);
             return;
         }
 

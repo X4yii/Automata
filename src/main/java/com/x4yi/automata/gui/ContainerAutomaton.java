@@ -72,16 +72,18 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
     private static final int BOT_SLOT_COUNT = 34;
     private static final int TOTAL_SLOT_COUNT = 70;
     public static final int BAUBLE_SLOT_START = TOTAL_SLOT_COUNT;
-    public static final int BAUBLE_SLOT_COUNT = com.x4yi.automata.compat.BaublesCompat.BAUBLE_SLOT_COUNT;
-    public static final int BACKPACK_SLOT_START = BAUBLE_SLOT_START + BAUBLE_SLOT_COUNT;
 
     private final EntityAutomaton bot;
     private final EntityPlayer player;
+    private final int baubleSlotCount;
+    private final int backpackSlotStart;
     private final int maxBackpackSlots;
 
     public ContainerAutomaton(EntityAutomaton bot, EntityPlayer player) {
         this.bot = bot;
         this.player = player;
+        this.baubleSlotCount = bot.getInventory().getBaubleSlotCount();
+        this.backpackSlotStart = BAUBLE_SLOT_START + this.baubleSlotCount;
 
         IItemHandlerModifiable armor = new EntityArmorInvWrapper(bot);
         for (int i = 0; i < 4; i++) {
@@ -100,7 +102,23 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
         }
 
         IItemHandlerModifiable hands = new EntityHandsInvWrapper(bot);
-        addSlotToContainer(new SlotItemHandler(hands, 0, -9999, -9999));
+        addSlotToContainer(new SlotItemHandler(hands, 0, -9999, -9999) {
+            @Override
+            public boolean isItemValid(@Nonnull ItemStack stack) {
+                return !bot.isEating() && super.isItemValid(stack);
+            }
+
+            @Override
+            public boolean canTakeStack(EntityPlayer playerIn) {
+                return !bot.isEating() && super.canTakeStack(playerIn);
+            }
+
+            @Nonnull
+            @Override
+            public ItemStack decrStackSize(int amount) {
+                return bot.isEating() ? ItemStack.EMPTY : super.decrStackSize(amount);
+            }
+        });
         addSlotToContainer(new SlotItemHandler(hands, 1, -9999, -9999));
 
         addSlotToContainer(new SlotItemHandler(bot.getInventory().getBackpackSlot(), 0, -9999, -9999));
@@ -120,12 +138,18 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
         }
 
         IItemHandlerModifiable baublesInv = bot.getInventory().getBaublesInventory();
-        for (int i = 0; i < BAUBLE_SLOT_COUNT; i++) {
+        for (int i = 0; i < baubleSlotCount; i++) {
             final int baubleIdx = i;
             addSlotToContainer(new SlotItemHandler(baublesInv, baubleIdx, -9999, -9999) {
                 @Override
                 public boolean isItemValid(@Nonnull ItemStack stack) {
                     return com.x4yi.automata.compat.BaublesCompat.canEquipInSlot(stack, baubleIdx, bot);
+                }
+
+                @Override
+                public boolean canTakeStack(EntityPlayer playerIn) {
+                    return super.canTakeStack(playerIn)
+                            && com.x4yi.automata.compat.BaublesCompat.canUnequipFromSlot(getStack(), baubleIdx, bot);
                 }
 
                 @Override
@@ -135,7 +159,7 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
             });
         }
 
-        this.maxBackpackSlots = Math.max(1, com.x4yi.automata.compat.UsefulBackpacksCompat.getMaxConfiguredBackpackSlots());
+        this.maxBackpackSlots = Math.max(0, com.x4yi.automata.compat.UsefulBackpacksCompat.getMaxConfiguredBackpackSlots());
         IItemHandlerModifiable activeBackpack = new ActiveBackpackSlotDelegate(bot);
         for (int i = 0; i < maxBackpackSlots; i++) {
             final int backpackIdx = i;
@@ -168,6 +192,18 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                 }
             });
         }
+    }
+
+    public int getBaubleSlotStart() {
+        return BAUBLE_SLOT_START;
+    }
+
+    public int getBaubleSlotCount() {
+        return baubleSlotCount;
+    }
+
+    public int getBackpackSlotStart() {
+        return backpackSlotStart;
     }
 
     public int getMaxBackpackSlots() {
@@ -246,15 +282,57 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
         return player;
     }
 
+    @Nonnull
+    @Override
+    public ItemStack slotClick(int slotId, int dragType, net.minecraft.inventory.ClickType clickTypeIn, EntityPlayer playerIn) {
+        if (slotId == 4 && bot.isEating()) {
+            return ItemStack.EMPTY;
+        }
+        return super.slotClick(slotId, dragType, clickTypeIn, playerIn);
+    }
+
     @Override
     public boolean canInteractWith(@Nonnull EntityPlayer playerIn) {
         return !bot.isDead
                 && bot.world == playerIn.world
+                && playerIn.getDistanceSq(bot) <= 144.0D
                 && (bot.isOwnedBy(playerIn) || playerIn.canUseCommand(2, ""));
     }
 
     private float cachedLoadRatio;
     private int syncTickCounter;
+    private final int[] lastSentProperties = new int[22];
+    private boolean propertiesInitialized;
+
+    @Override
+    public void addListener(@Nonnull IContainerListener listener) {
+        super.addListener(listener);
+        this.propertiesInitialized = false;
+    }
+
+    private void syncIntProperty(int propId, int value) {
+        if (propertiesInitialized && lastSentProperties[propId] == value) {
+            return;
+        }
+        lastSentProperties[propId] = value;
+        for (IContainerListener listener : listeners) {
+            listener.sendWindowProperty(this, propId, value);
+        }
+    }
+
+    private void syncFloatProperty(int lowId, int highId, float value) {
+        int bits = Float.floatToRawIntBits(value);
+        int low = bits & 0xFFFF;
+        int high = (bits >>> 16) & 0xFFFF;
+        if (propertiesInitialized && lastSentProperties[lowId] == low && lastSentProperties[highId] == high) {
+            return;
+        }
+        lastSentProperties[lowId] = low;
+        lastSentProperties[highId] = high;
+        for (IContainerListener listener : listeners) {
+            NetworkSyncHelper.sendFloat32Property(listener, this, lowId, highId, value);
+        }
+    }
 
     @Override
     public void detectAndSendChanges() {
@@ -263,25 +341,23 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
         if (syncTickCounter++ % 5 == 0) {
             cachedLoadRatio = LogisticsService.getInventoryOccupancyRatio(bot.getInventory().getMainInventory());
         }
-        float load = cachedLoadRatio;
-        for (IContainerListener listener : listeners) {
-            NetworkSyncHelper.sendFloat32Property(listener, this, PROP_HEALTH_LOW, PROP_HEALTH_HIGH, bot.getHealth());
-            NetworkSyncHelper.sendFloat32Property(listener, this, PROP_MAX_HEALTH_LOW, PROP_MAX_HEALTH_HIGH, bot.getMaxHealth());
-            NetworkSyncHelper.sendFloat32Property(listener, this, PROP_HUNGER_LOW, PROP_HUNGER_HIGH, bot.getHunger());
-            NetworkSyncHelper.sendFloat32Property(listener, this, PROP_SATURATION_LOW, PROP_SATURATION_HIGH, bot.getSaturation());
-            NetworkSyncHelper.sendFloat32Property(listener, this, PROP_LOAD_LOW, PROP_LOAD_HIGH, load);
-            listener.sendWindowProperty(this, PROP_JOB_ORDINAL, Math.max(0, AutomataAPI.getJobRegistry().indexOf(cfg.getJobId())));
-            listener.sendWindowProperty(this, PROP_DOWNED, bot.isDowned() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_WHITELIST, cfg.isWhitelistMode() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_SQUAD_COOP, cfg.isSquadCooperation() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_TERRAIN_MOD, cfg.isAllowBreakThrough() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_SLIM, bot.isSlimModel() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_PARKOUR, cfg.isAllowParkour() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_SCAFFOLDING, cfg.isAllowScaffolding() ? 1 : 0);
-            listener.sendWindowProperty(this, PROP_FILL_DEPRESSIONS, cfg.isFillDepressions() ? 1 : 0);
-            NetworkSyncHelper.sendFloat32Property(listener, this, PROP_RADIUS_LOW, PROP_RADIUS_HIGH, (float) cfg.getCombatRadius());
-            listener.sendWindowProperty(this, PROP_COMPLETION_ORDINAL, cfg.getCompletionBehavior().ordinal());
-        }
+        syncFloatProperty(PROP_HEALTH_LOW, PROP_HEALTH_HIGH, bot.getHealth());
+        syncFloatProperty(PROP_MAX_HEALTH_LOW, PROP_MAX_HEALTH_HIGH, bot.getMaxHealth());
+        syncFloatProperty(PROP_HUNGER_LOW, PROP_HUNGER_HIGH, bot.getHunger());
+        syncFloatProperty(PROP_SATURATION_LOW, PROP_SATURATION_HIGH, bot.getSaturation());
+        syncFloatProperty(PROP_LOAD_LOW, PROP_LOAD_HIGH, cachedLoadRatio);
+        syncIntProperty(PROP_JOB_ORDINAL, Math.max(0, AutomataAPI.getJobRegistry().indexOf(cfg.getJobId())));
+        syncIntProperty(PROP_DOWNED, bot.isDowned() ? 1 : 0);
+        syncIntProperty(PROP_WHITELIST, cfg.isWhitelistMode() ? 1 : 0);
+        syncIntProperty(PROP_SQUAD_COOP, cfg.isSquadCooperation() ? 1 : 0);
+        syncIntProperty(PROP_TERRAIN_MOD, cfg.isAllowBreakThrough() ? 1 : 0);
+        syncIntProperty(PROP_SLIM, bot.isSlimModel() ? 1 : 0);
+        syncIntProperty(PROP_PARKOUR, cfg.isAllowParkour() ? 1 : 0);
+        syncIntProperty(PROP_SCAFFOLDING, cfg.isAllowScaffolding() ? 1 : 0);
+        syncIntProperty(PROP_FILL_DEPRESSIONS, cfg.isFillDepressions() ? 1 : 0);
+        syncFloatProperty(PROP_RADIUS_LOW, PROP_RADIUS_HIGH, (float) cfg.getCombatRadius());
+        syncIntProperty(PROP_COMPLETION_ORDINAL, cfg.getCompletionBehavior().ordinal());
+        propertiesInitialized = true;
     }
 
     @Nonnull
@@ -293,22 +369,32 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
         }
         ItemStack current = slot.getStack();
         ItemStack copy = current.copy();
-        if (index >= BACKPACK_SLOT_START) {
+        if (maxBackpackSlots > 0 && index >= backpackSlotStart) {
+            if (!mergeItemStack(current, BOT_SLOT_COUNT, TOTAL_SLOT_COUNT, true)) {
+                return ItemStack.EMPTY;
+            }
+        } else if (baubleSlotCount > 0 && index >= BAUBLE_SLOT_START) {
             if (!mergeItemStack(current, BOT_SLOT_COUNT, TOTAL_SLOT_COUNT, true)) {
                 return ItemStack.EMPTY;
             }
         } else if (index < BOT_SLOT_COUNT) {
+            if (index == 4 && bot.isEating()) {
+                return ItemStack.EMPTY;
+            }
             if (!mergeItemStack(current, BOT_SLOT_COUNT, TOTAL_SLOT_COUNT, true)) {
                 return ItemStack.EMPTY;
             }
         } else {
             IItemHandlerModifiable live = bot.getInventory().getBackpackHandler();
             int activeBpSlots = live == null ? 0 : Math.min(maxBackpackSlots, live.getSlots());
-            boolean merged = mergeItemStack(current, 7, BOT_SLOT_COUNT, false)
-                    || mergeItemStack(current, 0, 7, false);
-            if (!merged && activeBpSlots > 0) {
-                merged = mergeItemStack(current, BACKPACK_SLOT_START, BACKPACK_SLOT_START + activeBpSlots, false);
-            }
+            boolean merged = mergeItemStack(current, 0, 4, false)
+                    || mergeItemStack(current, 6, 7, false)
+                    || (baubleSlotCount > 0
+                            && mergeItemStack(current, BAUBLE_SLOT_START, BAUBLE_SLOT_START + baubleSlotCount, false))
+                    || mergeItemStack(current, 7, BOT_SLOT_COUNT, false)
+                    || (activeBpSlots > 0
+                            && mergeItemStack(current, backpackSlotStart, backpackSlotStart + activeBpSlots, false))
+                    || (!bot.isEating() && mergeItemStack(current, 4, 6, false));
             if (!merged) {
                 return ItemStack.EMPTY;
             }
@@ -388,12 +474,7 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                 cfg.setWhitelistMode(!cfg.isWhitelistMode());
                 break;
             case "automata:toggle_filter_entity":
-                String entityId = payload.getString("entityId");
-                if (!entityId.isEmpty()) {
-                    if (!cfg.getEntityFilterIds().remove(entityId)) {
-                        cfg.getEntityFilterIds().add(entityId);
-                    }
-                }
+                cfg.toggleEntityFilterId(payload.getString("entityId"));
                 break;
             case "automata:clear_filters":
                 cfg.getEntityFilterIds().clear();
@@ -427,7 +508,8 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                 cfg.setFillDepressions(!cfg.isFillDepressions());
                 break;
             case "automata:set_skin":
-                bot.setSkinName(payload.getString("skin"));
+                String rawSkin = payload.getString("skin").trim();
+                bot.setSkinName(rawSkin.length() > 64 ? rawSkin.substring(0, 64) : rawSkin);
                 UINetwork.sendToast(
                         sender,
                         "Automata",
@@ -519,6 +601,7 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
         tag.setFloat("Saturation", bot.getSaturation());
         tag.setFloat("LoadRatio", LogisticsService.getInventoryOccupancyRatio(bot.getInventory().getMainInventory()));
         tag.setInteger("ChunkTickets", bot.getBrain().getContext().getWorld().getPersistentChunks().size());
+        tag.setInteger("MaxPathfindingThreads", com.x4yi.automata.config.AutomataConfig.maxPathfindingThreads);
         tag.setBoolean("HasPath", !bot.getNavigator().noPath());
         bot.getBrain().getContext().getDecisionTrace().writeToNbt(tag, "DecisionTrace", 12);
 

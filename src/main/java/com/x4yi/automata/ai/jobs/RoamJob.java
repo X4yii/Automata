@@ -46,6 +46,8 @@ public class RoamJob implements IAutomatonJob {
 
         if (!canRoam(cfg)) {
             currentWaypoint = null;
+            CombatJobSupport.clearCombatLeash(ctx);
+            CombatJobSupport.clearActiveTarget(ctx, bot);
             bot.getChunkLoader().setExtraWorkChunk(null);
             if (ctx.getMovement().hasActivePath()) {
                 ctx.stopNavigation();
@@ -62,17 +64,23 @@ public class RoamJob implements IAutomatonJob {
         int minZ = Math.min(p1.getZ(), p2.getZ());
         int maxZ = Math.max(p1.getZ(), p2.getZ());
 
+        BlockPos zoneCenter = new BlockPos((minX + maxX) >> 1, (minY + maxY) >> 1, (minZ + maxZ) >> 1);
+        double zoneRadius = Math.hypot((maxX - minX) * 0.5D, (maxZ - minZ) * 0.5D) + ZONE_ENGAGE_MARGIN;
+        CombatJobSupport.setCombatLeash(ctx, zoneCenter, zoneRadius);
+
         EntityLivingBase target = CombatJobSupport.findNearestTarget(
                 ctx,
                 bot.getPosition(),
                 ZONE_SCAN_RADIUS,
-                candidate -> isWithinZoneMargin(candidate.posX, candidate.posZ, minX, maxX, minZ, maxZ, ZONE_ENGAGE_MARGIN));
+                candidate -> EntityRelationClassifier.isHostileCandidate(candidate, bot)
+                        && isWithinZoneMargin(candidate.posX, candidate.posZ, minX, maxX, minZ, maxZ, ZONE_ENGAGE_MARGIN));
         if (target != null) {
             bot.getChunkLoader().setExtraWorkChunk(target.getPosition());
             CombatJobSupport.engageTarget(ctx, target, false);
             return;
         }
 
+        CombatJobSupport.clearActiveTarget(ctx, bot);
         CombatJobSupport.cancelBowDraw(ctx);
         if (CombatJobSupport.tryRecoverOwnedThrownWeapons(ctx, bot)) {
             return;

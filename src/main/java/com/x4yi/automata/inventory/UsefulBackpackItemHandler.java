@@ -111,7 +111,7 @@ public final class UsefulBackpackItemHandler implements IItemHandlerModifiable {
         boolean reachedLimit = stack.getCount() > limit;
         if (!simulate) {
             if (existing.isEmpty()) {
-                items.set(slot, reachedLimit ? ItemHandlerHelper.copyStackWithSize(stack, limit) : stack);
+                items.set(slot, reachedLimit ? ItemHandlerHelper.copyStackWithSize(stack, limit) : stack.copy());
             } else {
                 existing.grow(reachedLimit ? limit : stack.getCount());
             }

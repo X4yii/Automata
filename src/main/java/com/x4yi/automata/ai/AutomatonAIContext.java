@@ -111,6 +111,11 @@ public class AutomatonAIContext implements IAutomatonContext {
     @Nullable
     private Item cachedLoadoutMainItem;
     private long cachedLoadoutTick = Long.MIN_VALUE;
+    @Nullable
+    private Item cachedHeldProfileItem;
+    private int cachedHeldProfileMeta = Integer.MIN_VALUE;
+    @Nullable
+    private com.x4yi.automata.ai.jobs.WeaponCombatProfile cachedHeldProfile;
 
     public AutomatonAIContext(EntityAutomaton automaton) {
         this.automaton = automaton;
@@ -182,6 +187,20 @@ public class AutomatonAIContext implements IAutomatonContext {
 
     public void invalidateLoadoutProfile() {
         cachedLoadoutTick = Long.MIN_VALUE;
+        cachedHeldProfile = null;
+    }
+
+    public com.x4yi.automata.ai.jobs.WeaponCombatProfile getHeldWeaponProfile() {
+        net.minecraft.item.ItemStack held = automaton.getHeldItemMainhand();
+        Item item = held.getItem();
+        int meta = held.getHasSubtypes() ? held.getMetadata() : 0;
+        if (cachedHeldProfile != null && item == cachedHeldProfileItem && meta == cachedHeldProfileMeta) {
+            return cachedHeldProfile;
+        }
+        cachedHeldProfile = com.x4yi.automata.ai.jobs.WeaponCombatProfile.resolve(held);
+        cachedHeldProfileItem = item;
+        cachedHeldProfileMeta = meta;
+        return cachedHeldProfile;
     }
 
     public SquadBlackboard getBlackboard() {
@@ -277,15 +296,16 @@ public class AutomatonAIContext implements IAutomatonContext {
     public List<EntityLivingBase> getNearbyLivingEntities(double radius) {
         long now = getWorldTime();
         double scanRadius = Math.max(16.0D, Math.min(48.0D, radius));
+        double verticalRadius = Math.max(12.0D, Math.min(32.0D, scanRadius));
         if (radius > 48.0D) {
             List<EntityLivingBase> out = new ArrayList<>(32);
             WorldEntitySpatialIndex.queryLiving(
-                    automaton.world, automaton.posX, automaton.posY, automaton.posZ, radius, 8.0D, out);
+                    automaton.world, automaton.posX, automaton.posY, automaton.posZ, radius, Math.min(48.0D, radius), out);
             return out;
         }
         if (!isSnapshotReusable(cachedLivingTick, now, cachedLivingRadius, scanRadius)) {
             WorldEntitySpatialIndex.queryLiving(
-                    automaton.world, automaton.posX, automaton.posY, automaton.posZ, scanRadius, 6.0D, cachedLivingEntities);
+                    automaton.world, automaton.posX, automaton.posY, automaton.posZ, scanRadius, verticalRadius, cachedLivingEntities);
             cachedLivingTick = now;
             cachedLivingRadius = scanRadius;
         }
@@ -295,8 +315,9 @@ public class AutomatonAIContext implements IAutomatonContext {
     public List<Entity> getNearbyEntities(double radius) {
         long now = getWorldTime();
         double scanRadius = Math.max(12.0D, radius);
+        double verticalRadius = Math.max(12.0D, Math.min(32.0D, scanRadius));
         if (!isSnapshotReusable(cachedEntityTick, now, cachedEntityRadius, scanRadius)) {
-            AxisAlignedBB box = automaton.getEntityBoundingBox().grow(scanRadius, 6.0D, scanRadius);
+            AxisAlignedBB box = automaton.getEntityBoundingBox().grow(scanRadius, verticalRadius, scanRadius);
             cachedAllEntities = automaton.world.getEntitiesWithinAABBExcludingEntity(automaton, box);
             cachedEntityTick = now;
             cachedEntityRadius = scanRadius;
@@ -307,9 +328,10 @@ public class AutomatonAIContext implements IAutomatonContext {
     public List<Entity> getNearbyHazardAndProjectileEntities(double radius) {
         long now = getWorldTime();
         double scanRadius = Math.max(12.0D, radius);
+        double verticalRadius = Math.max(12.0D, Math.min(32.0D, scanRadius));
         if (!isSnapshotReusable(cachedHazardScanTick, now, cachedHazardScanRadius, scanRadius)) {
             WorldEntitySpatialIndex.queryHazards(
-                    automaton.world, automaton, automaton.posX, automaton.posY, automaton.posZ, scanRadius, 6.0D, cachedHazardEntities);
+                    automaton.world, automaton, automaton.posX, automaton.posY, automaton.posZ, scanRadius, verticalRadius, cachedHazardEntities);
             cachedHazardScanTick = now;
             cachedHazardScanRadius = scanRadius;
         }
@@ -325,19 +347,17 @@ public class AutomatonAIContext implements IAutomatonContext {
                 || scanRadius > cachedFriendliesRadius) {
             cachedNearbyFriendlies.clear();
             List<EntityLivingBase> dimFriendlies = WorldEntitySpatialIndex.getFriendlies(automaton.world);
-            UUID ownerUuid = automaton.getOwnerUuid();
             double maxDistSq = scanRadius * scanRadius;
             for (int i = 0, n = dimFriendlies.size(); i < n; i++) {
                 EntityLivingBase entity = dimFriendlies.get(i);
                 if (entity == automaton || !entity.isEntityAlive() || automaton.getDistanceSq(entity) > maxDistSq) {
                     continue;
                 }
-                if (entity instanceof EntityAutomaton ally) {
-                    if (!ally.isDowned() && automaton.isAlliedWith(ally)) {
-                        cachedNearbyFriendlies.add(ally);
-                    }
-                } else if (ownerUuid != null && entity instanceof EntityPlayer player && ownerUuid.equals(player.getUniqueID())) {
-                    cachedNearbyFriendlies.add(player);
+                if (entity instanceof EntityAutomaton ally && ally.isDowned()) {
+                    continue;
+                }
+                if (com.x4yi.automata.ai.jobs.EntityRelationClassifier.isFriendlyToBot(automaton, entity)) {
+                    cachedNearbyFriendlies.add(entity);
                 }
             }
             cachedFriendliesTick = now;
@@ -493,7 +513,11 @@ public class AutomatonAIContext implements IAutomatonContext {
     private boolean isPathPrefixValid(PathResult result, int maxSteps) {
         int limit = Math.min(maxSteps, result.length());
         for (int i = 0; i < limit; i++) {
-            if (result.getAction(i) != com.x4yi.automata.navigation.PathNodeAction.WALK) {
+            byte action = result.getAction(i);
+            boolean checkWalk = action == com.x4yi.automata.navigation.PathNodeAction.WALK;
+            boolean checkFly = action == com.x4yi.automata.navigation.PathNodeAction.FLY;
+            boolean checkGlide = action == com.x4yi.automata.navigation.PathNodeAction.GLIDE_DOWN;
+            if (!checkWalk && !checkFly && !checkGlide) {
                 continue;
             }
             long packed = result.getStep(i);
@@ -501,9 +525,22 @@ public class AutomatonAIContext implements IAutomatonContext {
                     PackedPos.unpackX(packed),
                     PackedPos.unpackY(packed),
                     PackedPos.unpackZ(packed));
-            if (automaton.world.isBlockLoaded(pos)
-                    && automaton.world.getBlockState(pos).getMaterial().blocksMovement()) {
-                return false;
+            if (automaton.world.isBlockLoaded(pos)) {
+                if (checkFly || checkGlide) {
+                    if (!com.x4yi.automata.movement.CellClassifier.isAir(automaton.world, pos)
+                            || !com.x4yi.automata.movement.CellClassifier.isAir(automaton.world, pos.up())
+                            || (checkFly && !com.x4yi.automata.movement.CellClassifier.isAir(automaton.world, pos.up(2)))) {
+                        return false;
+                    }
+                } else {
+                    boolean feetWaterSwim = com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded()
+                            && com.x4yi.automata.compat.AquaAcrobaticsCompat.isSwimmableWater(
+                                    automaton.world.getBlockState(pos));
+                    if (automaton.world.getBlockState(pos).getMaterial().blocksMovement()
+                            || (!feetWaterSwim && automaton.world.getBlockState(pos.up()).getMaterial().blocksMovement())) {
+                        return false;
+                    }
+                }
             }
         }
         return true;
@@ -520,12 +557,14 @@ public class AutomatonAIContext implements IAutomatonContext {
     }
 
     private long cachedHazardTick = Long.MIN_VALUE;
+    private double cachedHazardRadius = -1.0D;
     private boolean cachedExplosiveHazard;
 
     public boolean hasCachedExplosiveHazard(double radius) {
         long now = getWorldTime();
-        if (cachedHazardTick != now) {
+        if (cachedHazardTick != now || radius > cachedHazardRadius + 0.01D) {
             cachedHazardTick = now;
+            cachedHazardRadius = radius;
             cachedExplosiveHazard = ExplosiveHazardDetector.findNearestExplosive(this, radius) != null;
         }
         return cachedExplosiveHazard;
@@ -596,6 +635,10 @@ public class AutomatonAIContext implements IAutomatonContext {
 
     public void requestPathTo(BlockPos goal, boolean urgent, int maxNodes) {
         requestPathInternal(goal, urgent, maxNodes, null);
+    }
+
+    public void requestPathTo(BlockPos goal, boolean urgent, PathfindingSettings explicitSettings) {
+        requestPathInternal(goal, urgent, explicitSettings.maxExpandedNodes(), explicitSettings);
     }
 
     private final it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap failurePenalties =
@@ -694,10 +737,10 @@ public class AutomatonAIContext implements IAutomatonContext {
         if (isGoalOnCooldown(goal, now)) {
             return;
         }
-        if (pendingPath != null && (now - pendingPathStartTick) < 15L) {
+        boolean preemptiveUrgent = urgent && (!wasUrgent || activeGoal == null || activeGoal.distanceSq(goal) > 16.0D);
+        if (!preemptiveUrgent && pendingPath != null && (now - pendingPathStartTick) < 15L) {
             return;
         }
-        boolean preemptiveUrgent = urgent && (!wasUrgent || activeGoal == null || activeGoal.distanceSq(goal) > 16.0D);
         if (!preemptiveUrgent && now - lastPathRequestTick < 10L && pendingPath != null) {
             return;
         }
@@ -714,24 +757,47 @@ public class AutomatonAIContext implements IAutomatonContext {
         int chunkRadius = computePathChunkRadius(dist);
         int effectiveMaxNodes = computePathBudget(dist, maxNodes);
         long maxDurationNanos = PathfindingSettings.DEFAULT_MAX_DURATION_NANOS;
-        if (explicitSettings == null && dist <= 24.0D && combatTacticsState.activeTargetId >= 0) {
+        if (explicitSettings == null && dist <= 24.0D && combatTacticsState != null && combatTacticsState.activeTargetId >= 0) {
             effectiveMaxNodes = Math.min(effectiveMaxNodes, 2048);
             maxDurationNanos = PathfindingSettings.TACTICAL_MAX_DURATION_NANOS;
         }
         automaton.getChunkLoader().setExtraWorkChunk(goal);
 
         int scaffoldCount = EquipmentSelector.countScaffoldBlocks(automaton);
+        boolean canFly = com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(automaton);
+        boolean canSafeLand = com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(automaton);
+        int effectiveMaxFall = canSafeLand
+                ? Math.max(PathfindingSettings.DEFAULT_MAX_FALL, 24)
+                : PathfindingSettings.DEFAULT_MAX_FALL;
         PathfindingSettings settings;
         if (explicitSettings != null) {
+            int maxFall = (explicitSettings.allowWingFlight() && canSafeLand)
+                    ? Math.max(explicitSettings.maxFallDistance(), effectiveMaxFall)
+                    : explicitSettings.maxFallDistance();
             settings = new PathfindingSettings(
                     explicitSettings.allowBreakThrough(),
                     explicitSettings.allowSprintJump(),
                     explicitSettings.allowScaffolding() && scaffoldCount > 0,
                     Math.max(effectiveMaxNodes, explicitSettings.maxExpandedNodes()),
-                    explicitSettings.maxFallDistance(),
+                    maxFall,
                     Math.min(scaffoldCount, explicitSettings.availableScaffoldBlocks()),
-                    explicitSettings.maxDurationNanos());
+                    explicitSettings.maxDurationNanos(),
+                    explicitSettings.allowWingFlight() && canFly);
         } else {
+            boolean allowFlight = false;
+            if (canFly) {
+                boolean airborne = automaton.isFlightActive()
+                        || (!automaton.onGround && !automaton.isOnLadder() && automaton.fallDistance > 1.0F);
+                boolean farOrHigh = goal.distanceSq(startPos) > 100.0D
+                        || Math.abs(goal.getY() - startPos.getY()) >= 4;
+                if (airborne) {
+                    allowFlight = true;
+                } else if (farOrHigh
+                        && automaton.world instanceof WorldServer ws
+                        && com.x4yi.automata.ai.jobs.AerialCombatController.hasOpenSkyHeadroom(ws, startPos)) {
+                    allowFlight = true;
+                }
+            }
             boolean allowBreak = AutomataConfig.allowTerrainModificationInPathing && getTaskConfig().isAllowBreakThrough();
             boolean allowScaffold = AutomataConfig.allowTerrainModificationInPathing
                     && getTaskConfig().isAllowScaffolding()
@@ -741,9 +807,10 @@ public class AutomatonAIContext implements IAutomatonContext {
                     getTaskConfig().isAllowParkour(),
                     allowScaffold,
                     effectiveMaxNodes,
-                    PathfindingSettings.DEFAULT_MAX_FALL,
+                    effectiveMaxFall,
                     scaffoldCount,
-                    maxDurationNanos);
+                    maxDurationNanos,
+                    allowFlight);
         }
 
         AtomicBoolean cancelFlag = new AtomicBoolean(false);
@@ -778,7 +845,15 @@ public class AutomatonAIContext implements IAutomatonContext {
         cancelPendingPath();
         activeGoal = null;
         urgentMovement = false;
-        getMovement().clearPath();
+        getMovement().clearPath(true);
+        automaton.getNavigator().clearPath();
+    }
+
+    public void stopGroundNavigation() {
+        cancelPendingPath();
+        activeGoal = null;
+        urgentMovement = false;
+        getMovement().clearPath(false);
         automaton.getNavigator().clearPath();
     }
 

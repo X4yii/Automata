@@ -43,10 +43,26 @@ public final class SrpCompat {
     private static final String SRP_CONFIG_SYSTEMS_CLASS =
             "com.dhanantry.scapeandrunparasites.util.config.SRPConfigSystems";
 
+    private static volatile Boolean srpLoadedCache;
+
     private SrpCompat() {}
 
     public static boolean isSrpLoaded() {
-        return Loader.isModLoaded(SRP_MOD_ID);
+        Boolean cached = srpLoadedCache;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            boolean loaded = Loader.isModLoaded(SRP_MOD_ID);
+            srpLoadedCache = loaded;
+            return loaded;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void clearCaches() {
+        ATTACK_TIMER_METHODS.clear();
     }
 
     public static void syncConfig() {
@@ -57,15 +73,17 @@ public final class SrpCompat {
         try {
             net.minecraft.server.MinecraftServer server =
                     net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance();
-            if (server != null) {
-                for (net.minecraft.world.WorldServer ws : server.worlds) {
-                    if (ws == null) {
-                        continue;
+            if (server != null && server.isServerRunning()) {
+                server.addScheduledTask(() -> {
+                    for (WorldServer ws : server.worlds) {
+                        if (ws == null) {
+                            continue;
+                        }
+                        for (EntityAutomaton bot : ws.getEntities(EntityAutomaton.class, e -> e != null && e.isEntityAlive())) {
+                            enforceTickImmunity(bot);
+                        }
                     }
-                    for (EntityAutomaton bot : ws.getEntities(EntityAutomaton.class, e -> e != null && e.isEntityAlive())) {
-                        applyNativeImmunityTag(bot, AutomataConfig.cothImmune);
-                    }
-                }
+                });
             }
         } catch (Throwable ignored) {
         }
@@ -75,7 +93,78 @@ public final class SrpCompat {
         if (entity == null) {
             return;
         }
-        entity.getEntityData().setInteger(SRP_COTH_IMMUNITY_TAG, immune ? 1 : 0);
+        applyNativeImmunityTag(entity.getEntityData(), immune);
+    }
+
+    static void applyNativeImmunityTag(net.minecraft.nbt.NBTTagCompound entityData, boolean immune) {
+        if (entityData == null) {
+            return;
+        }
+        if (immune) {
+            entityData.removeTag(SRP_COTH_IMMUNITY_TAG);
+        } else if (!entityData.hasKey(SRP_COTH_IMMUNITY_TAG)
+                || entityData.getInteger(SRP_COTH_IMMUNITY_TAG) <= 0) {
+            entityData.setInteger(SRP_COTH_IMMUNITY_TAG, 1);
+        }
+    }
+
+    public static boolean isCothPotion(@Nullable Potion potion) {
+        if (potion == null) {
+            return false;
+        }
+        ResourceLocation key = potion.getRegistryName();
+        return key != null && isCothPotionKey(key.getNamespace(), key.getPath());
+    }
+
+    static boolean isCothPotionKey(@Nullable String namespace, @Nullable String path) {
+        return SRP_MOD_ID.equals(namespace)
+                && path != null
+                && path.toLowerCase(java.util.Locale.ROOT).contains("coth");
+    }
+
+    public static boolean isSrpConversionRemoval(EntityAutomaton bot) {
+        if (bot == null || !isSrpLoaded() || bot.world == null) {
+            return false;
+        }
+        net.minecraft.server.MinecraftServer server = bot.world.getMinecraftServer();
+        if (server != null && !server.isServerRunning()) {
+            return false;
+        }
+        return isSrpConversionStackTrace(Thread.currentThread().getStackTrace());
+    }
+
+    static boolean isSrpConversionStackTrace(@Nullable StackTraceElement[] frames) {
+        if (frames == null) {
+            return false;
+        }
+        for (StackTraceElement frame : frames) {
+            if (frame == null) {
+                continue;
+            }
+            String cls = frame.getClassName();
+            if (cls == null) {
+                continue;
+            }
+            if (cls.startsWith("com.dhanantry.scapeandrunparasites.")) {
+                String method = frame.getMethodName() == null
+                        ? ""
+                        : frame.getMethodName().toLowerCase(java.util.Locale.ROOT);
+                String lowerCls = cls.toLowerCase(java.util.Locale.ROOT);
+                if (lowerCls.contains("parasiteevententity")
+                        || lowerCls.contains("entitymudo")
+                        || lowerCls.contains("entityata")
+                        || lowerCls.contains("entityviin")
+                        || lowerCls.contains("entityparasitebase")
+                        || method.contains("convert")
+                        || method.contains("spawninsider")
+                        || method.contains("hijack")
+                        || method.contains("coth")
+                        || method.contains("assimilat")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -84,7 +173,7 @@ public final class SrpCompat {
             return;
         }
         if (event.getEntity() instanceof EntityAutomaton bot) {
-            applyNativeImmunityTag(bot, AutomataConfig.cothImmune);
+            enforceTickImmunity(bot);
         }
     }
 
@@ -99,10 +188,7 @@ public final class SrpCompat {
         }
         List<Potion> toRemove = null;
         for (PotionEffect effect : bot.getActivePotionEffects()) {
-            ResourceLocation key = effect.getPotion().getRegistryName();
-            if (key != null
-                    && SRP_MOD_ID.equals(key.getNamespace())
-                    && key.getPath().toLowerCase(java.util.Locale.ROOT).contains("coth")) {
+            if (isCothPotion(effect.getPotion())) {
                 if (toRemove == null) {
                     toRemove = new ArrayList<>();
                 }
@@ -131,16 +217,6 @@ public final class SrpCompat {
                     listField.set(null, updated);
                 }
                 AutomataMod.LOGGER.info("Synchronized {} with SRPConfigSystems.{} (immune={})",
-                        AUTOMATON_ENTITY_ID, listField.getName(), immune);
-                return true;
-            }
-            if (raw instanceof Collection<?> col) {
-                @SuppressWarnings("unchecked")
-                Collection<String> mutable = (Collection<String>) col;
-                String[] updated = updateCothImmuneList(mutable.toArray(new String[0]), inverted, immune);
-                mutable.clear();
-                mutable.addAll(Arrays.asList(updated));
-                AutomataMod.LOGGER.info("Synchronized {} with SRPConfigSystems.{} collection (immune={})",
                         AUTOMATON_ENTITY_ID, listField.getName(), immune);
                 return true;
             }
@@ -173,7 +249,7 @@ public final class SrpCompat {
     }
 
     private static Field findCothImmuneListField(Class<?> cfgClass) {
-        String[] knownNames = {"cothImmuneMobList", "COTHImmuneMobList", "cothMobImmuneList", "cothImmuneList"};
+        String[] knownNames = {"COTHImmuneList", "cothImmuneMobList", "COTHImmuneMobList", "cothMobImmuneList", "cothImmuneList"};
         for (String name : knownNames) {
             try {
                 Field f = cfgClass.getField(name);
@@ -195,15 +271,19 @@ public final class SrpCompat {
         return null;
     }
 
-    private static boolean readInvertedFlag(Class<?> cfgClass) {
+    static boolean readInvertedFlag(Class<?> cfgClass) {
         for (Field f : cfgClass.getFields()) {
-            if (f.getType() != boolean.class) {
+            if (f.getType() != boolean.class && f.getType() != Boolean.class) {
                 continue;
             }
             String lower = f.getName().toLowerCase(java.util.Locale.ROOT);
-            if (lower.contains("coth") && lower.contains("immun") && lower.contains("invert")) {
+            if (lower.contains("coth") && lower.contains("immun")
+                    && (lower.contains("white") || lower.contains("invert"))) {
                 try {
-                    return f.getBoolean(null);
+                    Object raw = f.get(null);
+                    if (raw instanceof Boolean flag) {
+                        return flag;
+                    }
                 } catch (IllegalAccessException ignored) {
                 }
             }

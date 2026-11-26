@@ -29,8 +29,6 @@ import com.x4yi.automata.entity.EntityAutomaton;
 public final class VengeanceBookController {
 
     private static final double SLAM_MIN_RANGE_SQ = 4.0D;
-    private static final double SLAM_MAX_RANGE_SQ = 324.0D;
-    private static final double AERIAL_SLAM_MAX_RANGE_SQ = 400.0D;
     private static final double IMPACT_TRIGGER_DIST_SQ = 6.25D;
     private static final double KB_RADIUS_XZ = 5.0D;
     private static final double KB_RADIUS_Y = 1.5D;
@@ -49,12 +47,7 @@ public final class VengeanceBookController {
         if (target == null || target == bot) {
             return true;
         }
-        if (bot.getOwnerUuid() != null
-                && target instanceof EntityPlayer player
-                && bot.getOwnerUuid().equals(player.getUniqueID())) {
-            return true;
-        }
-        return target instanceof EntityAutomaton other && bot.isInSameSquadWith(other);
+        return EntityRelationClassifier.isFriendlyToBot(bot, target);
     }
 
     public static boolean hasBookEquippedOrInInventory(EntityAutomaton bot) {
@@ -186,7 +179,12 @@ public final class VengeanceBookController {
 
     public static boolean tickAirClutch20Hz(AutomatonAIContext ctx) {
         EntityAutomaton bot = ctx.getAutomaton();
-        if (bot.isDowned() || bot.onGround || bot.isInWater() || bot.isInLava()) {
+        if (bot.isDowned()
+                || bot.onGround
+                || bot.isInWater()
+                || bot.isInLava()
+                || bot.isFlightActive()
+                || com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
             return false;
         }
         if (bot.fallDistance < 3.2F || bot.motionY >= -0.22D) {
@@ -244,7 +242,11 @@ public final class VengeanceBookController {
         }
 
         state.lastEngagedTick = now;
-        ctx.stopNavigation();
+        if (com.x4yi.automata.compat.flight.FlightProviderRegistry.hasUsableFlight(bot)) {
+            ctx.stopGroundNavigation();
+        } else {
+            ctx.stopNavigation();
+        }
         ctx.setUrgentMovement(true);
         ctx.getMovement().lookSmoothlyAt(target.posX, target.posY + target.height * 0.5D, target.posZ);
 
@@ -323,6 +325,7 @@ public final class VengeanceBookController {
         if (!primaryValid) {
             EntityLivingBase alt = findBestLinearSlamTarget(ctx, bot, target);
             if (alt != null) {
+                ctx.getBlackboard().releaseTarget(bot.getEntityId(), target.getEntityId());
                 slamTarget = alt;
                 state.activeTargetId = alt.getEntityId();
                 distSq = bot.getDistanceSq(alt);
@@ -346,7 +349,11 @@ public final class VengeanceBookController {
             state.vengeanceGrapplePhase = 1;
             state.vengeanceGrappleTicksRemaining = 2;
             SrpCompat.playVengeanceSound(ctx.getWorld(), bot.posX, bot.posY, bot.posZ, "paper", 1.5F, 1.0F);
-            ctx.stopNavigation();
+            if (com.x4yi.automata.compat.flight.FlightProviderRegistry.hasUsableFlight(bot)) {
+                ctx.stopGroundNavigation();
+            } else {
+                ctx.stopNavigation();
+            }
             ctx.getMovement().lookSmoothlyAt(slamTarget.posX, slamTarget.posY + slamTarget.height * 0.5D, slamTarget.posZ);
             return true;
         }

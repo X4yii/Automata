@@ -33,7 +33,7 @@ public final class CellClassifier {
         if (mat == Material.AIR) {
             return BlockCellType.AIR;
         }
-        if (mat == Material.LAVA || mat == Material.FIRE) {
+        if (mat == Material.LAVA || mat == Material.FIRE || mat == Material.WEB) {
             return BlockCellType.HAZARD;
         }
         if (mat == Material.WATER) {
@@ -88,6 +88,14 @@ public final class CellClassifier {
         IBlockState state = world.getBlockState(pos);
         byte cell = classify(world, pos, state);
         return cell == BlockCellType.SOLID || cell == BlockCellType.UNBREAKABLE;
+    }
+
+    public static boolean isAir(World world, BlockPos pos) {
+        if (!world.isBlockLoaded(pos)) {
+            return false;
+        }
+        IBlockState state = world.getBlockState(pos);
+        return classify(world, pos, state) == BlockCellType.AIR;
     }
 
     public static boolean isPassable(World world, BlockPos pos) {

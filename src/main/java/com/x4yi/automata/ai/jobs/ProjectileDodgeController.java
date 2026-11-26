@@ -75,10 +75,13 @@ public final class ProjectileDodgeController {
 
         double nx = bestDodge[0];
         double nz = bestDodge[1];
-        if (!isStepSafe(bot, bot.posX + nx * 1.6D, bot.posZ + nz * 1.6D)
-                && isStepSafe(bot, bot.posX - nx * 1.6D, bot.posZ - nz * 1.6D)) {
-            nx = -nx;
-            nz = -nz;
+        if (!WavePredictionDodgeController.isStepSafe(bot, bot.posX + nx * 1.6D, bot.posZ + nz * 1.6D)) {
+            if (WavePredictionDodgeController.isStepSafe(bot, bot.posX - nx * 1.6D, bot.posZ - nz * 1.6D)) {
+                nx = -nx;
+                nz = -nz;
+            } else {
+                return false;
+            }
         }
 
         ctx.stopNavigation();

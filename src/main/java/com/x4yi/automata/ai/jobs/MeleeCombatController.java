@@ -43,15 +43,29 @@ final class MeleeCombatController {
         ctx.getMovement().lookSmoothlyAt(target.posX, target.posY + target.getEyeHeight(), target.posZ);
 
         double hitboxDistSq = CombatJobSupport.computeDistanceSqToHitbox(bot, target);
-        if (hitboxDistSq <= ATTACK_RANGE_SQ
+        WeaponCombatProfile profile = WeaponCombatProfile.resolve(bot.getHeldItemMainhand());
+        double effectiveRangeSq = Math.max(ATTACK_RANGE_SQ, profile.getAttackRangeSq());
+        if (hitboxDistSq <= effectiveRangeSq
                 && bot.isAttackReady()
                 && !targetInvulnerable
                 && bot.canEntityBeSeen(target)) {
             boolean fallingCrit = !bot.onGround && bot.fallDistance > 0.0F && bot.motionY < -0.05D;
-            if (fallingCrit || bot.onGround || bot.isInWater()) {
+            boolean hasCritHeadroom = bot.onGround
+                    && com.x4yi.automata.movement.CellClassifier.isPassable(ctx.getWorld(), bot.getPosition().up(2));
+            boolean jumpTimedOut = state.axeCritJumpStartTick >= 0L && (now - state.axeCritJumpStartTick) >= 10L;
+            if (bot.onGround && hasCritHeadroom && !jumpTimedOut && profile.prefersCrits()) {
+                if (state.axeCritJumpStartTick < 0L || (now - state.axeCritJumpStartTick) > 18L) {
+                    state.axeCritJumpStartTick = now;
+                }
+                bot.setSprinting(false);
+                bot.getJumpHelper().setJumping();
+                return;
+            }
+            if (fallingCrit || bot.onGround || bot.isInWater() || bot.isFlightActive()) {
                 if (fallingCrit) {
                     bot.setSprinting(false);
                 }
+                state.axeCritJumpStartTick = -1L;
                 performMeleeStrike(ctx, bot, target, state, now, coop);
                 return;
             }
@@ -67,7 +81,7 @@ final class MeleeCombatController {
             bot.setSprinting(false);
             float[] input = CombatJobSupport.computeCombatStrafeInput(hitboxDistSq, false, false, false, state.strafeDir);
             applyCombatStrafe(ctx, bot, target, state, input[0], input[1], false, now);
-            if (bot.onGround && hitboxDistSq > ATTACK_RANGE_SQ) {
+            if (bot.onGround && hitboxDistSq > effectiveRangeSq) {
                 bot.getJumpHelper().setJumping();
             } else if (bot.isInWater() && target.posY > bot.posY + 0.6D) {
                 bot.getJumpHelper().setJumping();
@@ -96,12 +110,13 @@ final class MeleeCombatController {
             long now,
             boolean coop,
             boolean applySTap) {
+        boolean wasInvulnerable = target.hurtResistantTime > target.maxHurtResistantTime / 2;
         float hpBefore = target.getHealth();
         bot.swingArm(EnumHand.MAIN_HAND);
         FakePlayerService.attackEntity(ctx.getWorld(), bot, target);
         float dealt = hpBefore - target.getHealth();
         double expectedMin = Math.max(1.0D, ctx.getLoadoutProfile().bestMeleeDamage() * 0.20D);
-        if (state.trackedHitTargetId == target.getEntityId()) {
+        if (!wasInvulnerable && state.trackedHitTargetId == target.getEntityId()) {
             if (dealt >= 0.0F && dealt < expectedMin) {
                 if (++state.lowDamageStreak >= 2) {
                     state.preferSecondaryWeaponUntilTick = now + 120L;
@@ -156,12 +171,12 @@ final class MeleeCombatController {
             double sz = (dx / len) * state.strafeDir;
             BlockPos lateralDest = new BlockPos(bot.posX + sx * 1.8D, bot.posY, bot.posZ + sz * 1.8D);
             boolean currentUnsafe = !isStrafeDestinationSafe(ctx, ctx.getWorld(), lateralDest, target)
-                    || hasNearbyAllyCached(bot, lateralDest, state, now)
+                    || hasNearbyAlly(ctx, bot, lateralDest)
                     || ThreatFieldEvaluator.hasOtherEnemyNear(ctx, bot, lateralDest, target);
             if (currentUnsafe) {
                 BlockPos oppositeDest = new BlockPos(bot.posX - sx * 1.8D, bot.posY, bot.posZ - sz * 1.8D);
                 boolean oppositeSafe = isStrafeDestinationSafe(ctx, ctx.getWorld(), oppositeDest, target)
-                        && !hasNearbyAllyCached(bot, oppositeDest, state, now)
+                        && !hasNearbyAlly(ctx, bot, oppositeDest)
                         && !ThreatFieldEvaluator.hasOtherEnemyNear(ctx, bot, oppositeDest, target);
                 if (oppositeSafe && now - state.lastStrafeFlipTick >= 6L) {
                     state.lastStrafeFlipTick = now;
@@ -185,25 +200,28 @@ final class MeleeCombatController {
         ctx.getMovement().applyDirectStrafe(forward, strafe, 1.15F);
     }
 
-    private static boolean hasNearbyAllyCached(
+    private static boolean hasNearbyAlly(
+            AutomatonAIContext ctx,
             EntityAutomaton self,
-            BlockPos pos,
-            CombatJobSupport.CombatTacticsState state,
-            long now) {
-        if (now < state.nextAllyCheckTick) {
-            return state.cachedNearbyAlly;
-        }
-        state.nextAllyCheckTick = now + ALLY_CHECK_INTERVAL_TICKS;
-        AxisAlignedBB box = new AxisAlignedBB(pos).grow(1.4D, 1.5D, 1.4D);
-        boolean found = false;
-        for (EntityAutomaton other : self.world.getEntitiesWithinAABB(EntityAutomaton.class, box)) {
-            if (other != self && other.isEntityAlive()) {
-                found = true;
-                break;
+            BlockPos pos) {
+        double cx = pos.getX() + 0.5D;
+        double cy = pos.getY() + 0.5D;
+        double cz = pos.getZ() + 0.5D;
+        java.util.List<EntityLivingBase> friendlies = ctx.getNearbyFriendlies(6.0D);
+        for (int i = 0, n = friendlies.size(); i < n; i++) {
+            EntityLivingBase other = friendlies.get(i);
+            if (!(other instanceof EntityAutomaton ally) || ally == self || !ally.isEntityAlive()) {
+                continue;
+            }
+            if (Math.abs(ally.posY - cy) <= 1.8D) {
+                double dx = ally.posX - cx;
+                double dz = ally.posZ - cz;
+                if (dx * dx + dz * dz <= 3.61D) {
+                    return true;
+                }
             }
         }
-        state.cachedNearbyAlly = found;
-        return found;
+        return false;
     }
 
     static void handleCreeperEmergency(
@@ -327,10 +345,21 @@ final class MeleeCombatController {
         if (!hasSafeGround) {
             return false;
         }
-        AxisAlignedBB dangerBox = new AxisAlignedBB(dest).grow(1.5D, 1.5D, 1.5D);
-        for (EntityLivingBase entity : world.getEntitiesWithinAABB(EntityLivingBase.class, dangerBox)) {
-            if (entity != currentTarget && CombatTargetingService.isValidCombatCandidate(ctx, entity)) {
-                return false;
+        double cx = dest.getX() + 0.5D;
+        double cy = dest.getY() + 0.5D;
+        double cz = dest.getZ() + 0.5D;
+        java.util.List<EntityLivingBase> nearby = ctx.getNearbyLivingEntities(10.0D);
+        for (int i = 0, n = nearby.size(); i < n; i++) {
+            EntityLivingBase entity = nearby.get(i);
+            if (entity == currentTarget || !entity.isEntityAlive()) {
+                continue;
+            }
+            if (Math.abs(entity.posY - cy) <= 1.8D) {
+                double dx = entity.posX - cx;
+                double dz = entity.posZ - cz;
+                if (dx * dx + dz * dz <= 4.0D && CombatTargetingService.isValidCombatCandidate(ctx, entity)) {
+                    return false;
+                }
             }
         }
         return true;

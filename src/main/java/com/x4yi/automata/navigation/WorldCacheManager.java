@@ -81,7 +81,7 @@ public final class WorldCacheManager {
         }
         int totalSy = Math.max(SECTIONS_PER_CHUNK, (worldHeight + 15) >> 4);
         int minSy = Math.max(0, (Math.min(start.getY(), goal.getY()) - 16) >> 4);
-        int maxSy = Math.min(totalSy - 1, (Math.max(start.getY(), goal.getY()) + 16) >> 4);
+        int maxSy = Math.min(totalSy - 1, (Math.max(start.getY(), goal.getY()) + 24) >> 4);
         return cache.copyFlatCorridor(minCx, maxCx, minCz, maxCz, minSy, maxSy, worldHeight);
     }
 
@@ -119,7 +119,7 @@ public final class WorldCacheManager {
         int spanZ = maxCz - minCz + 1;
         int totalSy = Math.max(SECTIONS_PER_CHUNK, (world.getHeight() + 15) >> 4);
         int minSy = Math.max(0, (Math.min(start.getY(), goal.getY()) - 16) >> 4);
-        int maxSy = Math.min(totalSy - 1, (Math.max(start.getY(), goal.getY()) + 16) >> 4);
+        int maxSy = Math.min(totalSy - 1, (Math.max(start.getY(), goal.getY()) + 24) >> 4);
         int budget = Math.min(MAX_SECTIONS_CACHED_PER_CALL, getRemainingTickBudget(nowTick));
         if (budget <= 0) {
             return true;

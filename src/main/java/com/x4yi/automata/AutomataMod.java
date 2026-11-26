@@ -38,7 +38,7 @@ import com.x4yi.automata.world.AutomatonChunkLoader;
         modid = AutomataMod.MOD_ID,
         name = AutomataMod.MOD_NAME,
         version = AutomataMod.VERSION,
-        dependencies = "required-after:x4ui@[r1.0b7];after:waila;after:hwyla;after:jei",
+        dependencies = "required-after:x4ui@[r1.0b7,);after:waila;after:hwyla;after:jei",
         guiFactory = "com.x4yi.automata.client.gui.config.AutomataGuiFactory"
 )
 public class AutomataMod {
@@ -63,14 +63,14 @@ public class AutomataMod {
         NetworkRegistry.INSTANCE.registerGuiHandler(this, new AutomatonGuiHandler());
         UINetwork.onRpc(
                 "automata:get_snapshot",
-                ActionGuard.require((player) -> player.openContainer instanceof ContainerAutomaton),
+                ActionGuard.require((player) -> player != null && player.openContainer instanceof ContainerAutomaton),
                 (player, params) -> {
                     int entityId = params.getInteger("entityId");
-                    Entity entity = player.world.getEntityByID(entityId);
-                    if (entity instanceof EntityAutomaton bot
-                            && !bot.isDead
-                            && bot.world == player.world
-                            && (bot.isOwnedBy(player) || player.canUseCommand(2, ""))) {
+                    ContainerAutomaton container = (ContainerAutomaton) player.openContainer;
+                    EntityAutomaton bot = container.getBot();
+                    if (bot != null
+                            && bot.getEntityId() == entityId
+                            && container.canInteractWith(player)) {
                         return RpcResult.ok(ContainerAutomaton.buildSnapshot(bot));
                     }
                     return RpcResult.error("FORBIDDEN", "Cannot access automaton");
@@ -78,7 +78,7 @@ public class AutomataMod {
         UINetwork.onRpc(
                 "automata:debug_sync",
                 ActionGuard.require((player) -> {
-                    if (player == null) {
+                    if (player == null || !com.x4yi.automata.config.AutomataConfig.debugMode || !player.canUseCommand(2, "")) {
                         return false;
                     }
                     ItemStack held = player.getHeldItemMainhand();
@@ -182,6 +182,15 @@ public class AutomataMod {
                         }
                         BlockPos p1 = BlockPos.fromLong(data.getLong("pos1"));
                         BlockPos p2 = BlockPos.fromLong(data.getLong("pos2"));
+                        if (p1.getY() < 0 || p1.getY() > 255
+                                || p2.getY() < 0 || p2.getY() > 255
+                                || Math.abs(p2.getX() - p1.getX()) > 128
+                                || Math.abs(p2.getZ() - p1.getZ()) > 128
+                                || Math.abs(p2.getY() - p1.getY()) > 64
+                                || player.getDistanceSqToCenter(p1) > 16384.0D
+                                || player.getDistanceSqToCenter(p2) > 16384.0D) {
+                            return;
+                        }
                         bot.getTaskConfig().setPos1(p1);
                         bot.getTaskConfig().setPos2(p2);
                         UINetwork.sendToast(
@@ -194,7 +203,7 @@ public class AutomataMod {
                 });
         UINetwork.registerActionHandler(
                 "automata:dev_staff_entity",
-                ActionGuard.require((player) -> player != null),
+                ActionGuard.require((player) -> player != null && player.canUseCommand(2, "")),
                 (player, actionId, data) -> {
                     if (data == null || !data.hasKey("entityId")) {
                         return;
@@ -204,7 +213,9 @@ public class AutomataMod {
                         return;
                     }
                     Entity entity = player.world.getEntityByID(data.getInteger("entityId"));
-                    if (entity instanceof net.minecraft.entity.EntityLivingBase living && !living.isDead) {
+                    if (entity instanceof net.minecraft.entity.EntityLivingBase living
+                            && !living.isDead
+                            && player.getDistanceSq(living) <= 576.0D) {
                         com.x4yi.automata.item.ItemAutomaDevStaff.handleDevActionOnEntity(
                                 player,
                                 held,
@@ -214,7 +225,7 @@ public class AutomataMod {
                 });
         UINetwork.registerActionHandler(
                 "automata:dev_staff_point",
-                ActionGuard.require((player) -> player != null),
+                ActionGuard.require((player) -> player != null && player.canUseCommand(2, "")),
                 (player, actionId, data) -> {
                     if (data == null || !data.hasKey("pos") || !(player.world instanceof WorldServer worldServer)) {
                         return;
@@ -237,8 +248,12 @@ public class AutomataMod {
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
+        com.x4yi.automata.compat.flight.FlightProviderRegistry.init();
         AutomataAPI.fireJobRegisterEvent();
         com.x4yi.automata.compat.SrpCompat.syncConfig();
+        if (event.getSide().isClient()) {
+            com.x4yi.automata.client.ClientInit.initClientOverlays();
+        }
     }
 
     @Mod.EventHandler
@@ -258,6 +273,10 @@ public class AutomataMod {
         com.x4yi.automata.ai.WorldEntitySpatialIndex.clearAll();
         com.x4yi.automata.compat.ClaimProtectionCompat.clearAlerts();
         com.x4yi.automata.world.OwnerCapabilityRegistry.clearAll();
+        com.x4yi.automata.world.FakePlayerService.clearCaches();
+        com.x4yi.automata.compat.SpartanWeaponryCompat.clearCaches();
+        com.x4yi.automata.compat.SrpCompat.clearCaches();
+        com.x4yi.automata.compat.flight.WingsFlightProvider.clearCaches();
         PathfindingExecutor.shutdown();
         SquadRegistry.clearAll();
     }
@@ -271,7 +290,8 @@ public class AutomataMod {
 
         net.minecraft.nbt.NBTTagCompound root = new net.minecraft.nbt.NBTTagCompound();
         net.minecraft.nbt.NBTTagList botsList = new net.minecraft.nbt.NBTTagList();
-        com.x4yi.automata.coordination.SquadBlackboard sharedBlackboard = null;
+        java.util.Set<com.x4yi.automata.coordination.SquadBlackboard> blackboards =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         long[] breakScratch = new long[maxBreakBlocks];
         int botCount = 0;
 
@@ -282,8 +302,9 @@ public class AutomataMod {
             if (player.getDistanceSq(bot) > maxDistSq) {
                 continue;
             }
-            if (sharedBlackboard == null) {
-                sharedBlackboard = bot.getBrain().getContext().getBlackboard();
+            com.x4yi.automata.coordination.SquadBlackboard board = bot.getBrain().getContext().getBlackboard();
+            if (board != null) {
+                blackboards.add(board);
             }
             if (botCount >= maxBots) {
                 continue;
@@ -318,13 +339,16 @@ public class AutomataMod {
         }
         root.setTag("bots", botsList);
 
-        if (sharedBlackboard != null) {
-            java.util.Map<Long, com.x4yi.automata.coordination.SquadBlackboard.BlockReservation> snapshot =
-                    sharedBlackboard.getActiveReservationsSnapshot();
-            if (!snapshot.isEmpty()) {
-                long[] resPos = new long[Math.min(snapshot.size(), maxReservations)];
-                int[] resOwner = new int[resPos.length];
-                int count = 0;
+        if (!blackboards.isEmpty()) {
+            long[] resPos = new long[maxReservations];
+            int[] resOwner = new int[maxReservations];
+            int count = 0;
+            for (com.x4yi.automata.coordination.SquadBlackboard board : blackboards) {
+                if (count >= maxReservations) {
+                    break;
+                }
+                java.util.Map<Long, com.x4yi.automata.coordination.SquadBlackboard.BlockReservation> snapshot =
+                        board.getActiveReservationsSnapshot();
                 for (java.util.Map.Entry<Long, com.x4yi.automata.coordination.SquadBlackboard.BlockReservation> entry : snapshot.entrySet()) {
                     if (count >= maxReservations) {
                         break;
@@ -340,10 +364,10 @@ public class AutomataMod {
                     resOwner[count] = entry.getValue().ownerEntityId();
                     count++;
                 }
-                if (count > 0) {
-                    root.setByteArray("resPos", packLongs(resPos, count));
-                    root.setIntArray("resOwner", java.util.Arrays.copyOf(resOwner, count));
-                }
+            }
+            if (count > 0) {
+                root.setByteArray("resPos", packLongs(resPos, count));
+                root.setIntArray("resOwner", java.util.Arrays.copyOf(resOwner, count));
             }
         }
         return root;

@@ -161,7 +161,9 @@ public final class SpartanWeaponryCompat {
             return true;
         }
         ResourceLocation key = item.getRegistryName();
-        return key != null && key.getPath().toLowerCase(Locale.ROOT).contains("bolt");
+        return item instanceof net.minecraft.item.ItemArrow
+                && key != null
+                && key.getPath().toLowerCase(Locale.ROOT).contains("bolt");
     }
 
     public static boolean isThrowableWeapon(ItemStack stack) {
@@ -216,18 +218,8 @@ public final class SpartanWeaponryCompat {
         }
         ensureReflection();
         Item item = stack.getItem();
-        if ((weaponBaseClass != null && weaponBaseClass.isInstance(item))
-                || (caestusClass != null && caestusClass.isInstance(item))) {
-            return true;
-        }
-        ResourceLocation key = item.getRegistryName();
-        return key != null
-                && MOD_ID.equals(key.getNamespace())
-                && !isCrossbow(stack)
-                && !isBoltItem(stack)
-                && !isBoomerang(stack)
-                && !isThrowableWeapon(stack)
-                && !(item instanceof ItemBow);
+        return (weaponBaseClass != null && weaponBaseClass.isInstance(item))
+                || (caestusClass != null && caestusClass.isInstance(item));
     }
 
     public static int getMaxThrowingAmmo(ItemStack stack) {
@@ -380,6 +372,14 @@ public final class SpartanWeaponryCompat {
         return getWeaponPropertyMagnitude(stack, propertyTypeSubstring) >= 0.0D;
     }
 
+    private static final java.util.Map<Item, java.util.Map<String, Double>> PROPERTY_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(128);
+
+    public static void clearCaches() {
+        PROPERTY_CACHE.clear();
+        SpartanBoomerangTracker.clearAll();
+    }
+
     public static double getWeaponPropertyMagnitude(ItemStack stack, String propertyTypeSubstring) {
         if (stack.isEmpty()) {
             return -1.0D;
@@ -392,30 +392,62 @@ public final class SpartanWeaponryCompat {
                 || !propertyContainerClass.isInstance(item)) {
             return -1.0D;
         }
+        java.util.Map<String, Double> props = PROPERTY_CACHE.computeIfAbsent(item, SpartanWeaponryCompat::readItemProperties);
+        if (props.isEmpty()) {
+            return -1.0D;
+        }
+        String needle = propertyTypeSubstring.toLowerCase(Locale.ROOT);
+        for (java.util.Map.Entry<String, Double> entry : props.entrySet()) {
+            if (entry.getKey().contains(needle)) {
+                return entry.getValue();
+            }
+        }
+        return -1.0D;
+    }
+
+    private static java.util.Map<String, Double> readItemProperties(Item item) {
+        java.util.Map<String, Double> map = new java.util.HashMap<>(4);
         try {
             Object rawList = getAllPropertiesMethod.invoke(item);
             if (!(rawList instanceof List<?> list)) {
-                return -1.0D;
+                return java.util.Collections.emptyMap();
             }
-            String needle = propertyTypeSubstring.toLowerCase(Locale.ROOT);
             for (Object prop : list) {
                 if (prop == null) {
                     continue;
                 }
                 Object typeObj = getPropertyTypeMethod.invoke(prop);
-                if (typeObj != null && typeObj.toString().toLowerCase(Locale.ROOT).contains(needle)) {
-                    if (getPropertyMagnitudeMethod != null) {
-                        Object mag = getPropertyMagnitudeMethod.invoke(prop);
-                        if (mag instanceof Number num) {
-                            return num.doubleValue();
-                        }
-                    }
-                    return 1.0D;
+                if (typeObj == null) {
+                    continue;
                 }
+                double mag = 1.0D;
+                if (getPropertyMagnitudeMethod != null) {
+                    Object magObj = getPropertyMagnitudeMethod.invoke(prop);
+                    if (magObj instanceof Number num) {
+                        mag = num.doubleValue();
+                    }
+                }
+                map.put(typeObj.toString().toLowerCase(Locale.ROOT), mag);
             }
         } catch (Throwable ignored) {
         }
-        return -1.0D;
+        return map.isEmpty() ? java.util.Collections.emptyMap() : map;
+    }
+
+    static ItemStack readThrownWeaponStack(EntityArrow arrow) {
+        ensureReflection();
+        if (thrownWeaponGetStackMethod != null
+                && thrownWeaponEntityClass != null
+                && thrownWeaponEntityClass.isInstance(arrow)) {
+            try {
+                Object res = thrownWeaponGetStackMethod.invoke(arrow);
+                if (res instanceof ItemStack stack && !stack.isEmpty()) {
+                    return stack.copy();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return ItemStack.EMPTY;
     }
 
     public static boolean isSpartanRangedItem(ItemStack stack) {
@@ -451,7 +483,11 @@ public final class SpartanWeaponryCompat {
             return;
         }
         projectile.getEntityData().setUniqueId(NBT_OWNER_BOT_UUID, owner.getUniqueID());
-        if (owner.world != null && (isBoomerangEntity(projectile) || isThrownWeaponEntity(projectile))) {
+        boolean boomerang = isBoomerangEntity(projectile);
+        if (boomerang) {
+            SpartanBoomerangTracker.recordThrownBoomerang(projectile, owner);
+        }
+        if (owner.world != null && (boomerang || isThrownWeaponEntity(projectile))) {
             owner.markThrownProjectileActive(owner.world.getTotalWorldTime() + 200L);
         }
     }
@@ -478,35 +514,7 @@ public final class SpartanWeaponryCompat {
         if (entity instanceof EntityArrow arrow && arrow.shootingEntity instanceof EntityAutomaton other && other != self) {
             return true;
         }
-        if (entity instanceof net.minecraft.entity.item.EntityItem itemEntity) {
-            ItemStack stack = itemEntity.getItem();
-            if (isThrowableWeapon(stack) && stack.hasTagCompound() && stack.getTagCompound().hasUniqueId("UUID")) {
-                java.util.UUID stackUuid = stack.getTagCompound().getUniqueId("UUID");
-                return !botInventoryContainsThrowingUuid(self, stackUuid);
-            }
-        }
         return false;
-    }
-
-    private static boolean botInventoryContainsThrowingUuid(EntityAutomaton bot, java.util.UUID weaponUuid) {
-        if (matchesThrowingUuid(bot.getHeldItemMainhand(), weaponUuid)
-                || matchesThrowingUuid(bot.getHeldItemOffhand(), weaponUuid)) {
-            return true;
-        }
-        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
-        for (int i = 0; i < inv.getSlots(); i++) {
-            if (matchesThrowingUuid(inv.getStackInSlot(i), weaponUuid)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean matchesThrowingUuid(ItemStack stack, java.util.UUID weaponUuid) {
-        return !stack.isEmpty()
-                && stack.hasTagCompound()
-                && stack.getTagCompound().hasUniqueId("UUID")
-                && weaponUuid.equals(stack.getTagCompound().getUniqueId("UUID"));
     }
 
     @Nullable
@@ -592,7 +600,8 @@ public final class SpartanWeaponryCompat {
             return;
         }
         long now = bot.world.getTotalWorldTime();
-        if (!bot.hasActiveThrownProjectile(now) && !hasDepletedThrowingOrBoomerang(bot)) {
+        boolean activeProj = bot.hasActiveThrownProjectile(now);
+        if (!activeProj && ((bot.ticksExisted & 3) != 0 || !hasDepletedThrowingOrBoomerang(bot))) {
             return;
         }
         for (EntityArrow arrow : bot.world.getEntitiesWithinAABB(EntityArrow.class, bot.getEntityBoundingBox().grow(4.0D, 2.5D, 4.0D))) {
@@ -601,9 +610,7 @@ public final class SpartanWeaponryCompat {
             }
             if (isBoomerangEntity(arrow)) {
                 if (arrow.ticksExisted >= 20 && bot.getDistanceSq(arrow) <= 6.25D) {
-                    if (refillBoomerangPlaceholder(bot, null, 1)) {
-                        arrow.setDead();
-                    }
+                    SpartanBoomerangTracker.absorbReturningBoomerangEntity(worldServer, bot, arrow);
                 }
                 continue;
             }
@@ -617,48 +624,11 @@ public final class SpartanWeaponryCompat {
     }
 
     public static boolean hasBoomerangInFlight(EntityAutomaton bot) {
-        if (!isLoaded() || bot.world == null) {
-            return false;
-        }
-        for (EntityArrow arrow : bot.world.getEntitiesWithinAABB(EntityArrow.class, bot.getEntityBoundingBox().grow(48.0D))) {
-            if (arrow.isEntityAlive() && arrow.shootingEntity == bot && isBoomerangEntity(arrow)) {
-                return true;
-            }
-        }
-        return false;
+        return SpartanBoomerangTracker.hasBoomerangInFlight(bot);
     }
 
     public static void tickBoomerangReturn(EntityAutomaton bot) {
-        if (!isLoaded() || bot.world == null || bot.world.isRemote) {
-            return;
-        }
-        long now = bot.world.getTotalWorldTime();
-        if (!bot.hasActiveThrownProjectile(now) && !hasDepletedThrowingOrBoomerang(bot)) {
-            return;
-        }
-        for (EntityArrow arrow : bot.world.getEntitiesWithinAABB(EntityArrow.class, bot.getEntityBoundingBox().grow(48.0D))) {
-            if (!arrow.isEntityAlive() || arrow.shootingEntity != bot || !isBoomerangEntity(arrow)) {
-                continue;
-            }
-            if (arrow.ticksExisted >= 10 && bot.getDistanceSq(arrow) <= 5.25D) {
-                if (refillBoomerangPlaceholder(bot, null, 1)) {
-                    arrow.setDead();
-                    continue;
-                }
-            }
-            if (arrow.ticksExisted >= 14) {
-                double dx = bot.posX - arrow.posX;
-                double dy = (bot.posY + bot.getEyeHeight() * 0.7D) - arrow.posY;
-                double dz = bot.posZ - arrow.posZ;
-                double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                if (dist > 0.25D) {
-                    double speed = 0.85D;
-                    arrow.motionX = (dx / dist) * speed;
-                    arrow.motionY = (dy / dist) * speed;
-                    arrow.motionZ = (dz / dist) * speed;
-                }
-            }
-        }
+        SpartanBoomerangTracker.tickBoomerangReturn(bot);
     }
 
     public static boolean tryAbsorbPickedBoomerang(EntityAutomaton bot, ItemStack picked) {
@@ -667,36 +637,9 @@ public final class SpartanWeaponryCompat {
         }
         int pickedAmmo = getRemainingThrowingAmmo(picked);
         if (pickedAmmo <= 0) {
-            return true;
-        }
-        return refillBoomerangPlaceholder(bot, picked.getItem(), pickedAmmo);
-    }
-
-    static boolean refillBoomerangPlaceholder(EntityAutomaton bot, @Nullable Item matchItem, int ammoAmount) {
-        ItemStack main = bot.getHeldItemMainhand();
-        if (isMatchingEmptyBoomerang(main, matchItem)) {
-            setThrowingAmmo(main, ammoAmount);
-            return true;
-        }
-        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
-        for (int i = 0; i < inv.getSlots(); i++) {
-            ItemStack slotStack = inv.getStackInSlot(i);
-            if (isMatchingEmptyBoomerang(slotStack, matchItem)) {
-                setThrowingAmmo(slotStack, ammoAmount);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isMatchingEmptyBoomerang(ItemStack stack, @Nullable Item matchItem) {
-        if (stack.isEmpty() || !isBoomerang(stack)) {
             return false;
         }
-        if (matchItem != null && stack.getItem() != matchItem) {
-            return false;
-        }
-        return getRemainingThrowingAmmo(stack) <= 0;
+        return SpartanBoomerangTracker.tryMergeIntoPlaceholder(bot, picked);
     }
 
     static void setThrowingAmmo(ItemStack stack, int ammo) {

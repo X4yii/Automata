@@ -73,6 +73,8 @@ public final class InventoryManagerService {
                 bot.setHeldItem(EnumHand.OFF_HAND, extracted);
             }
         }
+        long worldTime = bot.world != null ? bot.world.getTotalWorldTime() : 0L;
+        OffhandPolicy.applyOffhand(bot, false, worldTime);
     }
 
     public static boolean trySeekNearbyUsefulDrop(AutomatonAIContext ctx) {
@@ -125,6 +127,9 @@ public final class InventoryManagerService {
     private static boolean isUsefulDrop(EntityAutomaton bot, AutomatonTaskConfig cfg, ItemStack stack) {
         if (stack.getItem() instanceof ItemArmor armor) {
             ItemStack equipped = bot.getItemStackFromSlot(armor.armorType);
+            if (com.x4yi.automata.compat.flight.FlightProviderRegistry.isFlightItem(equipped)) {
+                return false;
+            }
             return EquipmentSelector.getArmorScore(stack) > EquipmentSelector.getArmorScore(equipped) + 0.01F;
         }
         if (stack.getItem() instanceof ItemTool
@@ -203,6 +208,9 @@ public final class InventoryManagerService {
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         for (EntityEquipmentSlot slot : ARMOR_SLOTS) {
             ItemStack current = bot.getItemStackFromSlot(slot);
+            if (com.x4yi.automata.compat.flight.FlightProviderRegistry.isFlightItem(current)) {
+                continue;
+            }
             float bestScore = EquipmentSelector.getArmorScore(current);
             int bestIdx = -1;
 
@@ -250,24 +258,32 @@ public final class InventoryManagerService {
         }
         boolean keptFood = false;
         boolean keptBlock = false;
+        boolean keptWaterBucket = bot.getHeldItemMainhand().getItem() == Items.WATER_BUCKET
+                || bot.getHeldItemOffhand().getItem() == Items.WATER_BUCKET;
         for (int i = 0; i < main.getSlots(); i++) {
             ItemStack stack = main.getStackInSlot(i);
             if (stack.isEmpty()) {
                 continue;
             }
-            boolean isFood = stack.getItem() instanceof ItemFood;
-            boolean isBlock = stack.getItem() instanceof ItemBlock;
-            boolean keep = shouldKeepItem(
+            boolean isFood = com.x4yi.automata.inventory.AutomatonInventory.scoreFood(stack) > 0.0F;
+            boolean isBlock = cfg.isAllowScaffolding()
+                    && com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(stack);
+            boolean isWaterBucket = stack.getItem() == Items.WATER_BUCKET;
+            boolean keep = BotInventoryPolicy.shouldKeepItem(
                     stack,
                     cfg.getJobId(),
                     cfg.isAllowScaffolding(),
                     isFood && !keptFood,
-                    isBlock && !keptBlock);
+                    isBlock && !keptBlock,
+                    isWaterBucket && !keptWaterBucket);
             if (isFood && !keptFood) {
                 keptFood = true;
             }
             if (isBlock && !keptBlock) {
                 keptBlock = true;
+            }
+            if (isWaterBucket && !keptWaterBucket) {
+                keptWaterBucket = true;
             }
             if (keep) {
                 continue;
@@ -286,34 +302,8 @@ public final class InventoryManagerService {
             boolean allowScaffolding,
             boolean isFirstFoodStack,
             boolean isFirstScaffoldStack) {
-        if (stack.isEmpty()) {
-            return false;
-        }
-        if (isFirstFoodStack && stack.getItem() instanceof ItemFood) {
-            return true;
-        }
-        if (stack.getItem() instanceof ItemTool
-                || EquipmentSelector.isCombatWeapon(stack)
-                || EquipmentSelector.isShieldItem(stack)
-                || com.x4yi.automata.compat.ModdedWeaponCompat.isNoCubesFuelAmmo(stack)) {
-            return true;
-        }
-        com.x4yi.automata.api.JobDescriptor descriptor = com.x4yi.automata.api.AutomataAPI.getJob(jobId);
-        if (descriptor != null && descriptor.matchesTool(stack)) {
-            return true;
-        }
-        if (com.x4yi.automata.api.AutomatonBuiltInJobs.FARMER.equals(jobId)) {
-            if (stack.getItem() instanceof ItemHoe || stack.getItem() instanceof IPlantable) {
-                return true;
-            }
-        }
-        if (com.x4yi.automata.api.AutomatonBuiltInJobs.LUMBERJACK.equals(jobId)
-                && JobBlockSupport.matchesOreDict(stack, "treeSapling")) {
-            return true;
-        }
-        return allowScaffolding
-                && isFirstScaffoldStack
-                && com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(stack);
+        return BotInventoryPolicy.shouldKeepItem(
+                stack, jobId, allowScaffolding, isFirstFoodStack, isFirstScaffoldStack, true);
     }
 }
 

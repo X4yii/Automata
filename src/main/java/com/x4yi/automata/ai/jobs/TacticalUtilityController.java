@@ -56,7 +56,13 @@ public final class TacticalUtilityController {
             }
         }
 
-        if (bot.onGround || bot.isInWater() || bot.isInLava() || bot.fallDistance <= 3.2F || bot.motionY >= -0.15D) {
+        if (bot.onGround
+                || bot.isInWater()
+                || bot.isInLava()
+                || bot.isFlightActive()
+                || com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)
+                || bot.fallDistance <= 3.2F
+                || bot.motionY >= -0.15D) {
             return false;
         }
         if (bot.world.provider.doesWaterVaporize()) {
@@ -95,10 +101,10 @@ public final class TacticalUtilityController {
     }
 
     static boolean swapBucketItem(EntityAutomaton bot, net.minecraft.item.Item expected, net.minecraft.item.Item replacement) {
-        if (bot.isEating()) {
-            bot.cancelEating();
-        }
         if (bot.getHeldItemMainhand().getItem() == expected) {
+            if (bot.isEating()) {
+                bot.cancelEating();
+            }
             if (bot.getHeldItemMainhand().getCount() == 1) {
                 bot.setHeldItem(EnumHand.MAIN_HAND, new ItemStack(replacement));
             } else {
@@ -108,6 +114,9 @@ public final class TacticalUtilityController {
             return true;
         }
         if (bot.getHeldItemOffhand().getItem() == expected) {
+            if (bot.isEating()) {
+                bot.cancelEating();
+            }
             if (bot.getHeldItemOffhand().getCount() == 1) {
                 bot.setHeldItem(EnumHand.OFF_HAND, new ItemStack(replacement));
             } else {
@@ -117,10 +126,19 @@ public final class TacticalUtilityController {
             return true;
         }
         if (swapBucketInHandler(bot, bot.getInventory().getMainInventory(), expected, replacement)) {
+            if (bot.isEating()) {
+                bot.cancelEating();
+            }
             return true;
         }
         IItemHandlerModifiable backpack = bot.getInventory().getBackpackHandler();
-        return backpack != null && swapBucketInHandler(bot, backpack, expected, replacement);
+        if (backpack != null && swapBucketInHandler(bot, backpack, expected, replacement)) {
+            if (bot.isEating()) {
+                bot.cancelEating();
+            }
+            return true;
+        }
+        return false;
     }
 
     private static boolean swapBucketInHandler(
@@ -163,10 +181,14 @@ public final class TacticalUtilityController {
     public static boolean tryEmergencyPearlRescue(AutomatonAIContext ctx) {
         EntityAutomaton bot = ctx.getAutomaton();
         long now = ctx.getWorldTime();
-        if (!ctx.canUseEnderPearl(now) || !hasEnderPearl(bot)) {
+        if (bot.isFlightActive() || !ctx.canUseEnderPearl(now) || !hasEnderPearl(bot)) {
             return false;
         }
-        if (bot.fallDistance > FALL_RESCUE_DISTANCE && !bot.onGround && !bot.isInWater()) {
+        if (bot.fallDistance > FALL_RESCUE_DISTANCE
+                && !bot.onGround
+                && !bot.isInWater()
+                && !bot.isFlightActive()
+                && !com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
             BlockPos safe = findSafeGroundAround(bot, 10);
             if (safe != null) {
                 return throwPearlToward(ctx, bot, new Vec3d(safe.getX() + 0.5D, safe.getY() + 0.5D, safe.getZ() + 0.5D), now);
@@ -188,7 +210,7 @@ public final class TacticalUtilityController {
             boolean lowHealth) {
         EntityAutomaton bot = ctx.getAutomaton();
         long now = ctx.getWorldTime();
-        if (!ctx.canUseEnderPearl(now) || !hasEnderPearl(bot)) {
+        if (bot.isFlightActive() || !ctx.canUseEnderPearl(now) || !hasEnderPearl(bot)) {
             return false;
         }
         if (lowHealth && distSq <= PEARL_ESCAPE_MAX_SQ) {
@@ -196,8 +218,12 @@ public final class TacticalUtilityController {
             if (away.lengthSquared() < 0.01D) {
                 away = new Vec3d(1.0D, 0.0D, 0.0D);
             }
-            Vec3d escapeVec = bot.getPositionVector().add(away.normalize().scale(14.0D));
-            return throwPearlToward(ctx, bot, escapeVec.add(0.0D, 2.0D, 0.0D), now);
+            BlockPos safeEscape = findSafeEscapeGround(bot, away.normalize(), 14);
+            if (safeEscape != null) {
+                return throwPearlToward(
+                        ctx, bot, new Vec3d(safeEscape.getX() + 0.5D, safeEscape.getY() + 0.5D, safeEscape.getZ() + 0.5D), now);
+            }
+            return false;
         }
         if (!lowHealth && shouldThrowChasePearl(
                 distSq,
@@ -295,10 +321,12 @@ public final class TacticalUtilityController {
 
     public static boolean tryDrinkConsumable(AutomatonAIContext ctx) {
         EntityAutomaton bot = ctx.getAutomaton();
-        if (bot.isEating() || bot.ticksExisted % 20 != 0) {
+        long now = ctx.getWorldTime();
+        CombatJobSupport.CombatTacticsState state = ctx.getCombatTacticsState();
+        if (bot.isEating() || (now >= state.lastConsumableDrinkTick && now - state.lastConsumableDrinkTick < 20L)) {
             return false;
         }
-        boolean needsHeal = bot.getHealthRatio() < 0.55F;
+        boolean needsHeal = bot.getHealthRatio() < CombatTuning.CONSUMABLE_HEAL_RATIO;
         boolean hasBadEffect = hasNegativePotionEffect(bot);
         if (!needsHeal && !hasBadEffect) {
             return false;
@@ -312,6 +340,7 @@ public final class TacticalUtilityController {
         if (stack.isEmpty()) {
             return false;
         }
+        state.lastConsumableDrinkTick = now;
         ItemStack result = stack.getItem().onItemUseFinish(stack, bot.world, bot);
         if (!result.isEmpty()) {
             ItemStack remainder = inv.insertItem(slot, result, false);
@@ -401,6 +430,31 @@ public final class TacticalUtilityController {
         bot.swingArm(EnumHand.MAIN_HAND);
         ctx.markEnderPearlUsed(now);
         return true;
+    }
+
+    @Nullable
+    private static BlockPos findSafeEscapeGround(EntityAutomaton bot, Vec3d dir, int distance) {
+        double baseAngle = Math.atan2(dir.z, dir.x);
+        double[] offsets = {0.0D, 0.35D, -0.35D, 0.75D, -0.75D};
+        int originY = MathHelper.floor(bot.posY);
+        for (double offset : offsets) {
+            double ang = baseAngle + offset;
+            int tx = MathHelper.floor(bot.posX + Math.cos(ang) * distance);
+            int tz = MathHelper.floor(bot.posZ + Math.sin(ang) * distance);
+            for (int y = Math.min(253, originY + 5); y >= Math.max(2, originY - 8); y--) {
+                BlockPos pos = new BlockPos(tx, y, tz);
+                if (bot.world.isBlockLoaded(pos)
+                        && bot.world.getBlockState(pos.down()).getMaterial().isSolid()
+                        && !bot.world.getBlockState(pos).getMaterial().isLiquid()
+                        && bot.world.getBlockState(pos.down()).getMaterial() != net.minecraft.block.material.Material.LAVA
+                        && bot.world.getBlockState(pos).getMaterial() != net.minecraft.block.material.Material.FIRE
+                        && bot.world.isAirBlock(pos)
+                        && bot.world.isAirBlock(pos.up())) {
+                    return pos;
+                }
+            }
+        }
+        return null;
     }
 
     @Nullable

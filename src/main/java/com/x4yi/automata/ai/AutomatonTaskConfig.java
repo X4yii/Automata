@@ -130,12 +130,23 @@ public class AutomatonTaskConfig {
         setDepositChest(savingChest);
     }
 
+    public static final int MAX_SQUAD_CHANNEL_LENGTH = 32;
+    public static final int MAX_ENTITY_FILTER_ENTRIES = 64;
+    public static final int MAX_ENTITY_FILTER_ID_LENGTH = 96;
+
     public String getSquadChannel() {
         return squadChannel;
     }
 
     public void setSquadChannel(@Nullable String squadChannel) {
-        this.squadChannel = squadChannel == null ? "" : squadChannel.trim();
+        if (squadChannel == null) {
+            this.squadChannel = "";
+            return;
+        }
+        String trimmed = squadChannel.trim();
+        this.squadChannel = trimmed.length() > MAX_SQUAD_CHANNEL_LENGTH
+                ? trimmed.substring(0, MAX_SQUAD_CHANNEL_LENGTH)
+                : trimmed;
     }
 
     public double getCombatRadius() {
@@ -143,7 +154,27 @@ public class AutomatonTaskConfig {
     }
 
     public void setCombatRadius(double combatRadius) {
+        if (!Double.isFinite(combatRadius)) {
+            return;
+        }
         this.combatRadius = Math.max(4.0D, Math.min(128.0D, combatRadius));
+    }
+
+    public boolean toggleEntityFilterId(@Nullable String rawEntityId) {
+        if (rawEntityId == null) {
+            return false;
+        }
+        String trimmed = rawEntityId.trim();
+        if (trimmed.isEmpty() || trimmed.length() > MAX_ENTITY_FILTER_ID_LENGTH) {
+            return false;
+        }
+        if (entityFilterIds.remove(trimmed)) {
+            return true;
+        }
+        if (entityFilterIds.size() >= MAX_ENTITY_FILTER_ENTRIES) {
+            return false;
+        }
+        return entityFilterIds.add(trimmed);
     }
 
     public boolean isWhitelistMode() {

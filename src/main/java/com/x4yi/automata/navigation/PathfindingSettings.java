@@ -7,7 +7,8 @@ public record PathfindingSettings(
         int maxExpandedNodes,
         int maxFallDistance,
         int availableScaffoldBlocks,
-        long maxDurationNanos) {
+        long maxDurationNanos,
+        boolean allowWingFlight) {
 
     public static final int DEFAULT_MAX_NODES = 8192;
     public static final int DEFAULT_MAX_FALL = 4;
@@ -27,7 +28,7 @@ public record PathfindingSettings(
             boolean allowScaffolding,
             int maxExpandedNodes,
             int maxFallDistance) {
-        this(allowBreakThrough, allowSprintJump, allowScaffolding, maxExpandedNodes, maxFallDistance, Integer.MAX_VALUE, DEFAULT_MAX_DURATION_NANOS);
+        this(allowBreakThrough, allowSprintJump, allowScaffolding, maxExpandedNodes, maxFallDistance, Integer.MAX_VALUE, DEFAULT_MAX_DURATION_NANOS, false);
     }
 
     public PathfindingSettings(
@@ -37,7 +38,30 @@ public record PathfindingSettings(
             int maxExpandedNodes,
             int maxFallDistance,
             int availableScaffoldBlocks) {
-        this(allowBreakThrough, allowSprintJump, allowScaffolding, maxExpandedNodes, maxFallDistance, availableScaffoldBlocks, DEFAULT_MAX_DURATION_NANOS);
+        this(allowBreakThrough, allowSprintJump, allowScaffolding, maxExpandedNodes, maxFallDistance, availableScaffoldBlocks, DEFAULT_MAX_DURATION_NANOS, false);
+    }
+
+    public PathfindingSettings(
+            boolean allowBreakThrough,
+            boolean allowSprintJump,
+            boolean allowScaffolding,
+            int maxExpandedNodes,
+            int maxFallDistance,
+            int availableScaffoldBlocks,
+            long maxDurationNanos) {
+        this(allowBreakThrough, allowSprintJump, allowScaffolding, maxExpandedNodes, maxFallDistance, availableScaffoldBlocks, maxDurationNanos, false);
+    }
+
+    public PathfindingSettings withWingFlight(boolean enabled) {
+        return new PathfindingSettings(
+                allowBreakThrough,
+                allowSprintJump,
+                allowScaffolding,
+                maxExpandedNodes,
+                maxFallDistance,
+                availableScaffoldBlocks,
+                maxDurationNanos,
+                enabled);
     }
 
     public static PathfindingSettings defaults(boolean allowBreakThrough, boolean allowScaffolding) {
@@ -48,6 +72,7 @@ public record PathfindingSettings(
                 DEFAULT_MAX_NODES,
                 DEFAULT_MAX_FALL,
                 Integer.MAX_VALUE,
-                DEFAULT_MAX_DURATION_NANOS);
+                DEFAULT_MAX_DURATION_NANOS,
+                false);
     }
 }
