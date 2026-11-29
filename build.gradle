@@ -80,6 +80,9 @@ dependencies {
     implementation deobf('curse.maven:hwyla-253449:2568751')
     runtimeOnly 'curse.maven:u-team-core-273744:2873111'
     runtimeOnly 'curse.maven:useful-backpacks-274338:3104697'
+    devMods deobf('curse.maven:baubles-227083:2518667')
+    devMods deobf('curse.maven:llibrary-243298:3116493')
+    devMods deobf('curse.maven:wings-302584:2829351')
     def devModsDir = (findProperty('devModsDir') ?: System.getenv('AUTOMATA_DEV_MODS_DIR') ?: '').toString().trim()
     if (!devModsDir.isEmpty()) {
         [
@@ -155,8 +158,51 @@ tasks.withType(Checkstyle).configureEach {
 }
 
 tasks.register('syncDevMods', Copy) {
+    def modsDir = layout.projectDirectory.dir('run/client/mods').asFile
     from configurations.devMods
-    into layout.projectDirectory.dir('run/client/mods')
+    into modsDir
+    doLast {
+        modsDir.listFiles({ f -> f.isFile() && f.name.endsWith('-deobf.jar') } as FileFilter)?.each { jarFile ->
+            def needsStrip = false
+            new java.util.zip.ZipFile(jarFile).withCloseable { zf ->
+                needsStrip = zf.entries().toList().any { e ->
+                    e.name ==~ /META-INF\/[^\/]+\.(SF|RSA|DSA|EC)/
+                }
+            }
+            if (!needsStrip) {
+                return
+            }
+            def tmp = new File(jarFile.parentFile, "${jarFile.name}.tmp")
+            new java.util.zip.ZipFile(jarFile).withCloseable { zf ->
+                new java.util.zip.ZipOutputStream(new FileOutputStream(tmp)).withCloseable { zos ->
+                    zf.entries().each { entry ->
+                        if (entry.name ==~ /META-INF\/[^\/]+\.(SF|RSA|DSA|EC)/) {
+                            return
+                        }
+                        if (entry.name == 'META-INF/MANIFEST.MF') {
+                            def manifest = new java.util.jar.Manifest(zf.getInputStream(entry))
+                            manifest.entries.clear()
+                            zos.putNextEntry(new java.util.zip.ZipEntry('META-INF/MANIFEST.MF'))
+                            manifest.write(zos)
+                            zos.closeEntry()
+                            return
+                        }
+                        def copyEntry = new java.util.zip.ZipEntry(entry.name)
+                        zos.putNextEntry(copyEntry)
+                        if (!entry.isDirectory()) {
+                            zf.getInputStream(entry).withCloseable { is -> is.transferTo(zos) }
+                        }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                jarFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+    }
 }
 
 tasks.named('runClient') {
