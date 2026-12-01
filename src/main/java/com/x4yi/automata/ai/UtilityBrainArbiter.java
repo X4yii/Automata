@@ -96,19 +96,27 @@ public final class UtilityBrainArbiter {
         }
     }
 
-    private static final Map<BrainBehavior, ToDoubleFunction<UtilityState>> SCORERS = new EnumMap<>(BrainBehavior.class);
+    private static final UtilityArbiter<BrainBehavior, UtilityState> ARBITER;
 
     static {
-        SCORERS.put(BrainBehavior.SURVIVAL, UtilityBrainArbiter::scoreSurvival);
-        SCORERS.put(BrainBehavior.SELF_DEFENSE, state -> state.hasThreatOrRevenge() ? AutomataConfig.arbiterSelfDefenseWeight : 0.0D);
-        SCORERS.put(BrainBehavior.LOGISTICS, state -> state.logisticsReady()
-                ? AutomataConfig.arbiterLogisticsBaseWeight
-                        + AutomataConfig.arbiterLogisticsOccupancyScale * Math.max(0.0F, Math.min(1.0F, state.inventoryOccupancy()))
-                : 0.0D);
-        SCORERS.put(BrainBehavior.SEEK_LOOT, UtilityBrainArbiter::scoreSeekLoot);
-        SCORERS.put(BrainBehavior.ACTIVE_JOB, state -> state.hasActiveCommittedJob()
+        Map<BrainBehavior, ToDoubleFunction<UtilityState>> scorers = new EnumMap<>(BrainBehavior.class);
+        scorers.put(BrainBehavior.SURVIVAL, UtilityBrainArbiter::scoreSurvival);
+        scorers.put(BrainBehavior.SELF_DEFENSE, state -> state.hasThreatOrRevenge() ? AutomataConfig.arbiterSelfDefenseWeight : 0.0D);
+        scorers.put(BrainBehavior.LOGISTICS, state -> {
+            if (!state.logisticsReady()) {
+                return 0.0D;
+            }
+            float occ = Float.isFinite(state.inventoryOccupancy())
+                    ? Math.max(0.0F, Math.min(1.0F, state.inventoryOccupancy()))
+                    : 0.0F;
+            return AutomataConfig.arbiterLogisticsBaseWeight
+                    + AutomataConfig.arbiterLogisticsOccupancyScale * occ;
+        });
+        scorers.put(BrainBehavior.SEEK_LOOT, UtilityBrainArbiter::scoreSeekLoot);
+        scorers.put(BrainBehavior.ACTIVE_JOB, state -> state.hasActiveCommittedJob()
                 ? AutomataConfig.arbiterActiveJobCommittedWeight
                 : AutomataConfig.arbiterActiveJobBaseWeight);
+        ARBITER = new UtilityArbiter<>(BrainBehavior.class, scorers);
     }
 
     private UtilityBrainArbiter() {}
@@ -116,28 +124,19 @@ public final class UtilityBrainArbiter {
     public static BrainBehavior selectBestBehavior(
             UtilityState state,
             @Nullable BrainBehavior currentBehavior) {
-        BrainBehavior best = BrainBehavior.ACTIVE_JOB;
-        float bestScore = -1.0F;
-        float hysteresis = (float) AutomataConfig.arbiterHysteresisBonus;
-        for (BrainBehavior candidate : BrainBehavior.values()) {
-            float score = scoreBehavior(candidate, state);
-            if (score <= 0.0F) {
-                continue;
-            }
-            if (candidate == currentBehavior) {
-                score += hysteresis;
-            }
-            if (score > bestScore) {
-                bestScore = score;
-                best = candidate;
-            }
-        }
-        return best;
+        double criticalThreshold = Math.min(
+                AutomataConfig.arbiterSurvivalHazardWeight,
+                Math.min(AutomataConfig.arbiterSurvivalLowHealthWeight, AutomataConfig.arbiterSurvivalReviveWeight));
+        return ARBITER.selectBest(
+                state,
+                currentBehavior,
+                AutomataConfig.arbiterHysteresisBonus,
+                criticalThreshold,
+                BrainBehavior.ACTIVE_JOB);
     }
 
     public static float scoreBehavior(BrainBehavior behavior, UtilityState state) {
-        ToDoubleFunction<UtilityState> scorer = SCORERS.get(behavior);
-        return scorer == null ? 0.0F : (float) scorer.applyAsDouble(state);
+        return (float) ARBITER.score(behavior, state);
     }
 
     private static double scoreSurvival(UtilityState state) {
