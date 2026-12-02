@@ -26,12 +26,11 @@ public class SquadBlackboard {
 
     private final Long2ObjectOpenHashMap<BlockReservation> blockReservations = new Long2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<DownedAlert> downedAllies = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<CombatTurnSlot> combatTurns = new Int2ObjectOpenHashMap<>();
+    private final SquadCombatCoordinator combatCoordinator = new SquadCombatCoordinator();
     private final Int2ObjectOpenHashMap<ReviveAlert> activeRevives = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<ItemExchangeOffer> activeExchanges = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<HazardZoneAlert> activeHazardZones = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<BuildSpaceClaim> activeBuildClaims = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<TargetSlot> targetAssignments = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<VengeanceClaim> vengeanceSlamClaims = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<PriorityAlert> priorityTargets = new Int2ObjectOpenHashMap<>();
     private final Int2ObjectOpenHashMap<CachedThreatEntry> threatProfileCache = new Int2ObjectOpenHashMap<>();
@@ -126,12 +125,7 @@ public class SquadBlackboard {
                 it.remove();
             }
         }
-        for (ObjectIterator<Int2ObjectMap.Entry<CombatTurnSlot>> it = combatTurns.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            CombatTurnSlot slot = it.next().getValue();
-            if (slot.expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
+        combatCoordinator.pruneExpired(worldTime);
         for (ObjectIterator<Int2ObjectMap.Entry<DownedAlert>> it = downedAllies.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
             DownedAlert alert = it.next().getValue();
             if (worldTime - alert.reportedTick > 60L) {
@@ -155,11 +149,6 @@ public class SquadBlackboard {
         }
         for (ObjectIterator<Int2ObjectMap.Entry<BuildSpaceClaim>> it = activeBuildClaims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
             if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<TargetSlot>> it = targetAssignments.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().pruneAndIsEmpty(worldTime)) {
                 it.remove();
             }
         }
@@ -189,17 +178,7 @@ public class SquadBlackboard {
                 it.remove();
             }
         }
-        for (ObjectIterator<Int2ObjectMap.Entry<CombatTurnSlot>> it = combatTurns.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            CombatTurnSlot slot = it.next().getValue();
-            if (slot.activeAttackerId == botEntityId) {
-                slot.activeAttackerId = -1;
-            }
-            slot.lastSeenByBot.remove(botEntityId);
-            slot.lastAttackByBot.remove(botEntityId);
-            if (slot.activeAttackerId == -1 && slot.lastSeenByBot.isEmpty()) {
-                it.remove();
-            }
-        }
+        combatCoordinator.purgeBot(botEntityId);
         for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
             ReviveAlert alert = it.next().getValue();
             if (alert.reviverEntityId == botEntityId || alert.downedEntityId == botEntityId) {
@@ -209,11 +188,6 @@ public class SquadBlackboard {
         for (ObjectIterator<Int2ObjectMap.Entry<ItemExchangeOffer>> it = activeExchanges.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
             ItemExchangeOffer offer = it.next().getValue();
             if (offer.giverEntityId == botEntityId || offer.receiverEntityId == botEntityId) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<TargetSlot>> it = targetAssignments.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().releaseAndIsEmpty(botEntityId)) {
                 it.remove();
             }
         }
@@ -304,7 +278,7 @@ public class SquadBlackboard {
     }
 
     public boolean tryClaimAttackTurn(int attackerEntityId, int targetEntityId, long worldTime, long ttlTicks) {
-        return tryClaimAttackTurn(attackerEntityId, targetEntityId, worldTime, ttlTicks, false);
+        return tryClaimAttackTurn(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime, ttlTicks, false);
     }
 
     public synchronized boolean tryClaimAttackTurn(
@@ -313,60 +287,35 @@ public class SquadBlackboard {
             long worldTime,
             long ttlTicks,
             boolean allowFocusFire) {
-        if (allowFocusFire) {
-            return true;
-        }
-        long expiresAt = worldTime + Math.max(1L, ttlTicks);
-        CombatTurnSlot slot = combatTurns.get(targetEntityId);
-        if (slot == null) {
-            slot = new CombatTurnSlot();
-            combatTurns.put(targetEntityId, slot);
-        }
-        slot.recordParticipant(attackerEntityId, worldTime);
-        if (slot.activeAttackerId != -1 && slot.expiresAtTick <= worldTime) {
-            slot.lastAttackByBot.put(slot.activeAttackerId, worldTime);
-            slot.lastAttackerId = slot.activeAttackerId;
-            slot.activeAttackerId = -1;
-        }
-        if (slot.activeAttackerId == -1 || slot.expiresAtTick <= worldTime) {
-            if (slot.activeAttackerId == -1
-                    && slot.expiresAtTick > worldTime
-                    && slot.lastAttackerId == attackerEntityId
-                    && slot.hasOtherReadyParticipant(attackerEntityId, worldTime)) {
-                return false;
-            }
-            if (!slot.isFairNextTurn(attackerEntityId, worldTime)) {
-                return false;
-            }
-            slot.activeAttackerId = attackerEntityId;
-            slot.expiresAtTick = expiresAt;
-            return true;
-        }
-        if (slot.activeAttackerId == attackerEntityId) {
-            slot.expiresAtTick = expiresAt;
-            return true;
-        }
-        return false;
+        return combatCoordinator.tryClaimAttackTurn(
+                attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime, ttlTicks, allowFocusFire);
+    }
+
+    public synchronized boolean tryClaimAttackTurn(
+            int attackerEntityId,
+            int targetEntityId,
+            CombatDomain domain,
+            long worldTime,
+            long ttlTicks,
+            boolean allowFocusFire) {
+        return combatCoordinator.tryClaimAttackTurn(
+                attackerEntityId, targetEntityId, domain, worldTime, ttlTicks, allowFocusFire);
     }
 
     public synchronized void releaseAttackTurn(int attackerEntityId, int targetEntityId, long worldTime) {
-        CombatTurnSlot slot = combatTurns.get(targetEntityId);
-        if (slot != null && slot.activeAttackerId == attackerEntityId) {
-            slot.lastAttackByBot.put(attackerEntityId, worldTime);
-            slot.lastAttackerId = attackerEntityId;
-            slot.activeAttackerId = -1;
-            slot.expiresAtTick = slot.hasOtherReadyParticipant(attackerEntityId, worldTime)
-                    ? worldTime + 3L
-                    : worldTime;
-        }
+        combatCoordinator.releaseAttackTurn(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime);
+    }
+
+    public synchronized void releaseAttackTurn(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime) {
+        combatCoordinator.releaseAttackTurn(attackerEntityId, targetEntityId, domain, worldTime);
     }
 
     public synchronized boolean isTurnHeldByOther(int attackerEntityId, int targetEntityId, long worldTime) {
-        CombatTurnSlot existing = combatTurns.get(targetEntityId);
-        if (existing == null || existing.expiresAtTick <= worldTime) {
-            return false;
-        }
-        return existing.activeAttackerId != -1 && existing.activeAttackerId != attackerEntityId;
+        return combatCoordinator.isTurnHeldByOther(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime);
+    }
+
+    public synchronized boolean isTurnHeldByOther(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime) {
+        return combatCoordinator.isTurnHeldByOther(attackerEntityId, targetEntityId, domain, worldTime);
     }
 
     public synchronized boolean tryBeginExchange(int giverId, int receiverId, BlockPos anchorPos, long worldTime, long ttlTicks) {
@@ -487,28 +436,42 @@ public class SquadBlackboard {
             int maxMeleeSlots,
             long worldTime,
             long ttlTicks) {
-        long expiresAt = worldTime + Math.max(1L, ttlTicks);
-        TargetSlot slot = targetAssignments.get(targetId);
-        if (slot == null) {
-            slot = new TargetSlot();
-            targetAssignments.put(targetId, slot);
-        }
-        return slot.tryClaim(botId, isRanged, distSq, maxMeleeSlots, worldTime, expiresAt);
+        return combatCoordinator.tryClaimTarget(
+                botId, targetId, isRanged, CombatDomain.GROUND, distSq, maxMeleeSlots, worldTime, ttlTicks);
+    }
+
+    public synchronized boolean tryClaimTarget(
+            int botId,
+            int targetId,
+            boolean isRanged,
+            CombatDomain domain,
+            double distSq,
+            int maxMeleeSlots,
+            long worldTime,
+            long ttlTicks) {
+        return combatCoordinator.tryClaimTarget(
+                botId, targetId, isRanged, domain, distSq, maxMeleeSlots, worldTime, ttlTicks);
     }
 
     public synchronized int getAssignedMeleeCount(int targetId, int excludeBotId, double candidateDistSq, long worldTime) {
-        TargetSlot slot = targetAssignments.get(targetId);
-        if (slot == null) {
-            return 0;
-        }
-        return slot.countActiveMelee(excludeBotId, candidateDistSq, worldTime);
+        return combatCoordinator.getAssignedMeleeCount(targetId, excludeBotId, CombatDomain.GROUND, candidateDistSq, worldTime);
+    }
+
+    public synchronized int getAssignedMeleeCount(
+            int targetId,
+            int excludeBotId,
+            CombatDomain domain,
+            double candidateDistSq,
+            long worldTime) {
+        return combatCoordinator.getAssignedMeleeCount(targetId, excludeBotId, domain, candidateDistSq, worldTime);
+    }
+
+    public synchronized boolean hasAerialCoverage(int targetId, int excludeBotId, long worldTime) {
+        return combatCoordinator.hasAerialCoverage(targetId, excludeBotId, worldTime);
     }
 
     public synchronized void releaseTarget(int botId, int targetId) {
-        TargetSlot slot = targetAssignments.get(targetId);
-        if (slot != null && slot.releaseAndIsEmpty(botId)) {
-            targetAssignments.remove(targetId);
-        }
+        combatCoordinator.releaseTarget(botId, targetId);
     }
 
     public synchronized boolean tryClaimVengeanceSlam(
@@ -575,19 +538,15 @@ public class SquadBlackboard {
     }
 
     public synchronized double getAssignedFlankAngleRad(int botId, int targetId, long worldTime) {
-        TargetSlot slot = targetAssignments.get(targetId);
-        if (slot == null) {
-            return Double.NaN;
-        }
-        return slot.getAssignedFlankAngleRad(botId, targetId, worldTime);
+        return combatCoordinator.getAssignedFlankAngleRad(botId, targetId, CombatDomain.GROUND, worldTime);
+    }
+
+    public synchronized double getAssignedFlankAngleRad(int botId, int targetId, CombatDomain domain, long worldTime) {
+        return combatCoordinator.getAssignedFlankAngleRad(botId, targetId, domain, worldTime);
     }
 
     public synchronized double getAssignedRangedAngleRad(int botId, int targetId, long worldTime) {
-        TargetSlot slot = targetAssignments.get(targetId);
-        if (slot == null) {
-            return Double.NaN;
-        }
-        return slot.getAssignedRangedAngleRad(botId, targetId, worldTime);
+        return combatCoordinator.getAssignedRangedAngleRad(botId, targetId, worldTime);
     }
 
     public synchronized boolean getAssignedMeleeRankAndTotal(
@@ -595,11 +554,16 @@ public class SquadBlackboard {
             int targetId,
             long worldTime,
             int[] outRankAndTotal) {
-        TargetSlot slot = targetAssignments.get(targetId);
-        if (slot == null) {
-            return false;
-        }
-        return slot.getAssignedMeleeRankAndTotal(botId, worldTime, outRankAndTotal);
+        return combatCoordinator.getAssignedMeleeRankAndTotal(botId, targetId, CombatDomain.GROUND, worldTime, outRankAndTotal);
+    }
+
+    public synchronized boolean getAssignedMeleeRankAndTotal(
+            int botId,
+            int targetId,
+            CombatDomain domain,
+            long worldTime,
+            int[] outRankAndTotal) {
+        return combatCoordinator.getAssignedMeleeRankAndTotal(botId, targetId, domain, worldTime, outRankAndTotal);
     }
 
     @SuppressWarnings("unchecked")
@@ -743,71 +707,6 @@ public class SquadBlackboard {
 
     private record DownedAlert(BlockPos pos, long reportedTick) {}
 
-    private static final class CombatTurnSlot {
-        int activeAttackerId = -1;
-        int lastAttackerId = -1;
-        long expiresAtTick;
-        final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap lastAttackByBot = new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
-        final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap lastSeenByBot = new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
-
-        CombatTurnSlot() {
-            lastAttackByBot.defaultReturnValue(Long.MIN_VALUE);
-            lastSeenByBot.defaultReturnValue(Long.MIN_VALUE);
-        }
-
-        void recordParticipant(int botId, long now) {
-            if (expiresAtTick > now + 200L) {
-                activeAttackerId = -1;
-                expiresAtTick = now;
-            }
-            lastSeenByBot.put(botId, now);
-            for (var it = lastSeenByBot.int2LongEntrySet().fastIterator(); it.hasNext();) {
-                var e = it.next();
-                long age = now - e.getLongValue();
-                if (age < 0L || age > 40L) {
-                    int staleId = e.getIntKey();
-                    it.remove();
-                    lastAttackByBot.remove(staleId);
-                }
-            }
-        }
-
-        private static final long FAIR_READY_WINDOW_TICKS = 6L;
-
-        boolean hasOtherReadyParticipant(int selfId, long now) {
-            for (var e : lastSeenByBot.int2LongEntrySet()) {
-                long age = now - e.getLongValue();
-                if (e.getIntKey() != selfId && age >= 0L && age <= FAIR_READY_WINDOW_TICKS) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        boolean isFairNextTurn(int selfId, long now) {
-            long selfLast = lastAttackByBot.get(selfId);
-            if (selfLast > now) {
-                selfLast = Long.MIN_VALUE;
-                lastAttackByBot.put(selfId, Long.MIN_VALUE);
-            }
-            for (var e : lastSeenByBot.int2LongEntrySet()) {
-                int otherId = e.getIntKey();
-                long age = now - e.getLongValue();
-                if (otherId == selfId || age < 0L || age > FAIR_READY_WINDOW_TICKS) {
-                    continue;
-                }
-                long otherLast = lastAttackByBot.get(otherId);
-                if (otherLast > now) {
-                    otherLast = Long.MIN_VALUE;
-                }
-                if (otherLast < selfLast) {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
     public record ReviveAlert(int reviverEntityId, int downedEntityId, BlockPos pos, double distSq, long expiresAtTick) {
         public ReviveAlert(int reviverEntityId, int downedEntityId, BlockPos pos, long expiresAtTick) {
             this(reviverEntityId, downedEntityId, pos, 0.0D, expiresAtTick);
@@ -819,156 +718,5 @@ public class SquadBlackboard {
     private record PriorityAlert(int reporterEntityId, double weightMultiplier, long expiresAtTick) {}
 
     private record CachedThreatEntry(Object profile, long expiresAtTick) {}
-
-    private record TargetClaim(boolean ranged, double distSq, long expiresAtTick) {}
-
-    private static final class TargetSlot {
-        private final Int2ObjectOpenHashMap<TargetClaim> claims = new Int2ObjectOpenHashMap<>();
-
-        synchronized boolean tryClaim(
-                int botId,
-                boolean isRanged,
-                double distSq,
-                int maxMeleeSlots,
-                long now,
-                long expiresAt) {
-            for (ObjectIterator<Int2ObjectMap.Entry<TargetClaim>> it = claims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-                if (it.next().getValue().expiresAtTick <= now) {
-                    it.remove();
-                }
-            }
-            TargetClaim existing = claims.get(botId);
-            if (isRanged || (existing != null && !existing.ranged)) {
-                claims.put(botId, new TargetClaim(isRanged, distSq, expiresAt));
-                return true;
-            }
-            int activeMelee = 0;
-            int farthestBotId = -1;
-            double farthestDistSq = -1.0D;
-            for (Int2ObjectMap.Entry<TargetClaim> entry : claims.int2ObjectEntrySet()) {
-                TargetClaim claim = entry.getValue();
-                if (!claim.ranged) {
-                    activeMelee++;
-                    if (claim.distSq > farthestDistSq) {
-                        farthestDistSq = claim.distSq;
-                        farthestBotId = entry.getIntKey();
-                    }
-                }
-            }
-            if (activeMelee < maxMeleeSlots) {
-                claims.put(botId, new TargetClaim(false, distSq, expiresAt));
-                return true;
-            }
-            if (farthestBotId >= 0 && Math.sqrt(farthestDistSq) > Math.sqrt(distSq) + 6.0D) {
-                claims.remove(farthestBotId);
-                claims.put(botId, new TargetClaim(false, distSq, expiresAt));
-                return true;
-            }
-            if (existing != null && existing.ranged) {
-                claims.remove(botId);
-            }
-            return false;
-        }
-
-        synchronized int countActiveMelee(int excludeBotId, double candidateDistSq, long now) {
-            int count = 0;
-            double candidateDist = Math.sqrt(Math.max(0.0D, candidateDistSq));
-            for (Int2ObjectMap.Entry<TargetClaim> entry : claims.int2ObjectEntrySet()) {
-                TargetClaim c = entry.getValue();
-                if (c.expiresAtTick <= now || entry.getIntKey() == excludeBotId || c.ranged) {
-                    continue;
-                }
-                if (Math.sqrt(Math.max(0.0D, c.distSq)) > candidateDist + 6.0D) {
-                    continue;
-                }
-                count++;
-            }
-            return count;
-        }
-
-        synchronized double getAssignedFlankAngleRad(int botId, int targetId, long now) {
-            TargetClaim self = claims.get(botId);
-            if (self == null || self.ranged || self.expiresAtTick <= now) {
-                return Double.NaN;
-            }
-            int rank = 0;
-            int totalMelee = 0;
-            for (Int2ObjectMap.Entry<TargetClaim> entry : claims.int2ObjectEntrySet()) {
-                TargetClaim c = entry.getValue();
-                if (!c.ranged && c.expiresAtTick > now) {
-                    totalMelee++;
-                    if (entry.getIntKey() < botId) {
-                        rank++;
-                    }
-                }
-            }
-            if (totalMelee <= 0) {
-                return Double.NaN;
-            }
-            double baseAngle = (((targetId * 2654435761L) & 0xFFFFL) / 65536.0D) * (Math.PI * 2.0D);
-            return baseAngle + (rank * (Math.PI * 2.0D) / totalMelee);
-        }
-
-        synchronized double getAssignedRangedAngleRad(int botId, int targetId, long now) {
-            TargetClaim self = claims.get(botId);
-            if (self == null || !self.ranged || self.expiresAtTick <= now) {
-                return Double.NaN;
-            }
-            int rank = 0;
-            int totalRanged = 0;
-            for (Int2ObjectMap.Entry<TargetClaim> entry : claims.int2ObjectEntrySet()) {
-                TargetClaim c = entry.getValue();
-                if (c.ranged && c.expiresAtTick > now) {
-                    totalRanged++;
-                    if (entry.getIntKey() < botId) {
-                        rank++;
-                    }
-                }
-            }
-            if (totalRanged <= 0) {
-                return Double.NaN;
-            }
-            double baseAngle = (((targetId * 2654435761L) & 0xFFFFL) / 65536.0D) * (Math.PI * 2.0D) + (Math.PI / 6.0D);
-            return baseAngle + (rank * (Math.PI * 2.0D) / totalRanged);
-        }
-
-        synchronized boolean getAssignedMeleeRankAndTotal(int botId, long now, int[] outRankAndTotal) {
-            TargetClaim self = claims.get(botId);
-            if (self == null || self.ranged || self.expiresAtTick <= now) {
-                return false;
-            }
-            int rank = 0;
-            int totalMelee = 0;
-            for (Int2ObjectMap.Entry<TargetClaim> entry : claims.int2ObjectEntrySet()) {
-                TargetClaim c = entry.getValue();
-                if (!c.ranged && c.expiresAtTick > now) {
-                    totalMelee++;
-                    if (entry.getIntKey() < botId) {
-                        rank++;
-                    }
-                }
-            }
-            if (totalMelee <= 0) {
-                return false;
-            }
-            outRankAndTotal[0] = rank;
-            outRankAndTotal[1] = totalMelee;
-            return true;
-        }
-
-        synchronized boolean releaseAndIsEmpty(int botId) {
-            claims.remove(botId);
-            return claims.isEmpty();
-        }
-
-        synchronized boolean pruneAndIsEmpty(long now) {
-            for (ObjectIterator<Int2ObjectMap.Entry<TargetClaim>> it = claims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-                if (it.next().getValue().expiresAtTick <= now) {
-                    it.remove();
-                }
-            }
-            return claims.isEmpty();
-        }
-    }
 }
 

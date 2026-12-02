@@ -244,5 +244,32 @@ class SquadBlackboardTest {
         assertEquals("v1", second);
         assertEquals("v2", third);
     }
+
+    @Test
+    void isolatesTurnsFlanksAndCoverageAcrossCombatDomains() {
+        SquadBlackboard board = new SquadBlackboard();
+        int targetId = 1234;
+
+        assertTrue(board.tryClaimTarget(1, targetId, false, CombatDomain.GROUND, 9.0D, 1, 100L, 30L));
+        assertTrue(board.tryClaimTarget(2, targetId, false, CombatDomain.AERIAL, 16.0D, 1, 100L, 30L));
+        assertTrue(board.tryClaimTarget(3, targetId, false, CombatDomain.AQUATIC, 9.0D, 1, 100L, 30L));
+
+        assertEquals(1, board.getAssignedMeleeCount(targetId, 99, CombatDomain.GROUND, 9.0D, 105L));
+        assertEquals(1, board.getAssignedMeleeCount(targetId, 99, CombatDomain.AERIAL, 16.0D, 105L));
+        assertEquals(1, board.getAssignedMeleeCount(targetId, 99, CombatDomain.AQUATIC, 9.0D, 105L));
+        assertTrue(board.hasAerialCoverage(targetId, 1, 105L));
+        assertFalse(board.hasAerialCoverage(targetId, 2, 105L));
+
+        assertTrue(board.tryClaimAttackTurn(1, targetId, CombatDomain.GROUND, 105L, 20L, false));
+        assertTrue(board.tryClaimAttackTurn(2, targetId, CombatDomain.AERIAL, 105L, 20L, false));
+        assertFalse(board.isTurnHeldByOther(2, targetId, CombatDomain.AERIAL, 106L));
+        assertFalse(board.isTurnHeldByOther(1, targetId, CombatDomain.GROUND, 106L));
+        assertTrue(board.isTurnHeldByOther(99, targetId, CombatDomain.AERIAL, 106L));
+
+        int[] aerialRank = new int[2];
+        assertTrue(board.getAssignedMeleeRankAndTotal(2, targetId, CombatDomain.AERIAL, 106L, aerialRank));
+        assertEquals(0, aerialRank[0]);
+        assertEquals(1, aerialRank[1]);
+    }
 }
 
