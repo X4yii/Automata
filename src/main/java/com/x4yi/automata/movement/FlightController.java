@@ -50,6 +50,13 @@ public final class FlightController {
         return flying || glideDescentArmed;
     }
 
+    public boolean isEffectivelyAirborne(EntityAutomaton bot) {
+        if (bot.isInWater() || bot.isInLava() || bot.isOnLadder() || bot.isRiding() || bot.onGround) {
+            return false;
+        }
+        return flying || glideDescentArmed || bot.fallDistance >= AUTO_GLIDE_MIN_FALL_DIST;
+    }
+
     public boolean isThrustDirectionOverride() {
         return thrustDirectionOverride;
     }
@@ -160,6 +167,7 @@ public final class FlightController {
         ItemStack flightStack = active.stack();
         if (bot.onGround && !flying) {
             glideDescentArmed = false;
+            thrustDirectionOverride = false;
         }
         long worldTime = bot.world != null ? bot.world.getTotalWorldTime() : 0L;
         if (isFlightTimedOut(worldTime)) {

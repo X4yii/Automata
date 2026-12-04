@@ -217,7 +217,7 @@ public final class SurvivalEvaluator {
         Entity explosive = findImminentExplosive(bot);
         if (explosive != null) {
             ctx.resetReviveChannel();
-            if ((bot.isFlightActive() || !bot.onGround)
+            if (bot.getFlightController().isEffectivelyAirborne(bot)
                     && com.x4yi.automata.ai.jobs.AerialCombatController.flyAwayFromThreat(
                             ctx, bot, explosive, ctx.getWorldTime())) {
                 ctx.stopGroundNavigation();

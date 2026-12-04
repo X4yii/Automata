@@ -183,7 +183,21 @@ public final class PathController {
         return false;
     }
 
+    private final BlockPos.MutableBlockPos horizonCursor = new BlockPos.MutableBlockPos();
+
+    public boolean checkHorizonAndInvalidateIfBlocked(EntityAutomaton bot, int lookahead, long targetPacked) {
+        return checkHorizonAndInvalidateIfBlocked(bot.world, bot, lookahead, targetPacked);
+    }
+
     public boolean checkHorizonAndInvalidateIfBlocked(World world, int lookahead, long targetPacked) {
+        return checkHorizonAndInvalidateIfBlocked(world, null, lookahead, targetPacked);
+    }
+
+    private boolean checkHorizonAndInvalidateIfBlocked(
+            World world,
+            @Nullable EntityAutomaton bot,
+            int lookahead,
+            long targetPacked) {
         if (activePath == null || world == null) {
             return false;
         }
@@ -199,25 +213,49 @@ public final class PathController {
                 continue;
             }
             long packed = activePath.getStep(i);
-            BlockPos feet = new BlockPos(PackedPos.unpackX(packed), PackedPos.unpackY(packed), PackedPos.unpackZ(packed));
-            if (!world.isBlockLoaded(feet)) {
+            int fx = PackedPos.unpackX(packed);
+            int fy = PackedPos.unpackY(packed);
+            int fz = PackedPos.unpackZ(packed);
+            horizonCursor.setPos(fx, fy, fz);
+            if (!world.isBlockLoaded(horizonCursor)) {
                 continue;
             }
             if (checkWalk) {
                 boolean feetWaterSwim = com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded()
-                        && com.x4yi.automata.compat.AquaAcrobaticsCompat.isSwimmableWater(world.getBlockState(feet));
-                if (!isPassableOrOpenable(world, feet) || (!feetWaterSwim && !isPassableOrOpenable(world, feet.up()))) {
+                        && com.x4yi.automata.compat.AquaAcrobaticsCompat.isSwimmableWater(world.getBlockState(horizonCursor));
+                if (!isPassableOrOpenable(world, horizonCursor)) {
                     blocked = true;
                     blockedPacked = packed;
                     break;
                 }
+                if (!feetWaterSwim) {
+                    horizonCursor.setPos(fx, fy + 1, fz);
+                    if (!isPassableOrOpenable(world, horizonCursor)) {
+                        blocked = true;
+                        blockedPacked = packed;
+                        break;
+                    }
+                }
             } else {
-                if (!CellClassifier.isAir(world, feet)
-                        || !CellClassifier.isAir(world, feet.up())
-                        || (checkFly && !CellClassifier.isAir(world, feet.up(2)))) {
+                if (!isAirFlightColumn(world, fx, fy, fz, checkFly)) {
                     blocked = true;
                     blockedPacked = packed;
                     break;
+                }
+                if (checkFly && bot != null && i == currentStepIndex) {
+                    double dx = (fx + 0.5D) - bot.posX;
+                    double dy = fy - bot.posY;
+                    double dz = (fz + 0.5D) - bot.posZ;
+                    if (dx * dx + dy * dy + dz * dz > 9.0D) {
+                        int mx = net.minecraft.util.math.MathHelper.floor(bot.posX + dx * 0.5D);
+                        int my = net.minecraft.util.math.MathHelper.floor(bot.posY + dy * 0.5D);
+                        int mz = net.minecraft.util.math.MathHelper.floor(bot.posZ + dz * 0.5D);
+                        if (!isAirFlightColumn(world, mx, my, mz, true)) {
+                            blocked = true;
+                            blockedPacked = PackedPos.pack(mx, my, mz);
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -231,6 +269,27 @@ public final class PathController {
             return true;
         }
         return false;
+    }
+
+    private boolean isAirFlightColumn(World world, int x, int y, int z, boolean threeTall) {
+        horizonCursor.setPos(x, y, z);
+        if (!world.isBlockLoaded(horizonCursor)) {
+            return true;
+        }
+        if (!CellClassifier.isAir(world, horizonCursor)) {
+            return false;
+        }
+        horizonCursor.setPos(x, y + 1, z);
+        if (!CellClassifier.isAir(world, horizonCursor)) {
+            return false;
+        }
+        if (threeTall) {
+            horizonCursor.setPos(x, y + 2, z);
+            if (!CellClassifier.isAir(world, horizonCursor)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isPassableOrOpenable(World world, BlockPos pos) {

@@ -453,7 +453,8 @@ public class AutomatonBrain {
         CombatJobSupport.cancelBowDraw(bot);
         bot.clearNeededTool();
         context.resetMining();
-        if (!bot.onGround && com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
+        if (bot.getFlightController().isEffectivelyAirborne(bot)
+                && com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
             context.stopGroundNavigation();
             bot.getFlightController().armGlideDescent();
             com.x4yi.automata.ai.jobs.AerialCombatController.tickSafeGlideDescent(context, bot);

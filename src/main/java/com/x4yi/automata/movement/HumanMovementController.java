@@ -183,13 +183,14 @@ public class HumanMovementController {
         double horizDistSq = dx * dx + dz * dz;
 
         byte currentAction = activePath.getAction(stepIdx);
+        byte nextAction = stepIdx + 1 < activePath.length() ? activePath.getAction(stepIdx + 1) : -1;
         boolean waterSwimWaypoint = automaton.isInWater()
                 && !SwimController.isDryShoreStep(automaton.world, stepX, stepY, stepZ);
         boolean ascendingStep = !waterSwimWaypoint && dy > ASCEND_MAX_DY;
         boolean wingWaypoint = AerialWaypointExecutor.isWingAction(currentAction);
         boolean reachedWaypoint = currentAction == PathNodeAction.SPRINT_JUMP
                 ? parkourController.hasReachedLanding(automaton, horizDistSq, dy)
-                : (wingWaypoint ? AerialWaypointExecutor.hasReachedWaypoint(horizDistSq, dy)
+                : (wingWaypoint ? AerialWaypointExecutor.hasReachedWaypoint(automaton, currentAction, nextAction, horizDistSq, dy)
                         : (waterSwimWaypoint ? hasReachedWaterWaypoint(horizDistSq, dy)
                                 : (ascendingStep ? hasReachedAscendWaypoint(horizDistSq, dy)
                                         : horizDistSq <= WAYPOINT_REACH_SQ && Math.abs(dy) <= 1.2D)));
@@ -227,7 +228,11 @@ public class HumanMovementController {
             }
             pathController.advanceStep(automaton);
             if (!pathController.hasActivePath()) {
-                clearPath(true);
+                boolean keepGlide = wingWaypoint && !automaton.onGround;
+                clearPath(!keepGlide);
+                if (keepGlide) {
+                    automaton.getFlightController().armGlideDescent();
+                }
                 return;
             }
             stepIdx = pathController.getCurrentStepIndex();
@@ -251,12 +256,16 @@ public class HumanMovementController {
             return;
         }
         if ((automaton.ticksExisted % 5) == 0
-                && pathController.checkHorizonAndInvalidateIfBlocked(automaton.world, 3, targetPacked)) {
+                && pathController.checkHorizonAndInvalidateIfBlocked(automaton, 3, targetPacked)) {
             clearPath(true);
             return;
         }
 
         if (AerialWaypointExecutor.isWingAction(currentAction)) {
+            if (automaton.isInWater() || automaton.isInLava() || automaton.isRiding()) {
+                clearPath(true);
+                return;
+            }
             if (currentAction == PathNodeAction.FLY
                     && !com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(automaton)) {
                 automaton.getFlightController().armGlideDescent();
