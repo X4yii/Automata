@@ -242,6 +242,7 @@ public class AutomatonAIContext implements IAutomatonContext {
                     || ally == automaton
                     || !ally.isEntityAlive()
                     || ally.isDowned()
+                    || ally.isFlightActive()
                     || Math.abs(ally.posY - selfY) > 1.8D) {
                 continue;
             }
@@ -785,11 +786,16 @@ public class AutomatonAIContext implements IAutomatonContext {
                     explicitSettings.allowWingFlight() && canFly);
         } else {
             boolean allowFlight = false;
-            if (canFly) {
-                boolean airborne = automaton.isFlightActive()
-                        || (!automaton.onGround && !automaton.isOnLadder() && automaton.fallDistance > 1.0F);
-                boolean farOrHigh = goal.distanceSq(startPos) > 100.0D
-                        || Math.abs(goal.getY() - startPos.getY()) >= 4;
+            if (canFly && !automaton.isInWater() && !automaton.isInLava()) {
+                boolean airborne = automaton.getFlightController().isEffectivelyAirborne(automaton);
+                boolean activeGroundCombat = combatTacticsState != null
+                        && combatTacticsState.activeTargetId >= 0
+                        && !combatTacticsState.isOverwatchFlightActive();
+                double minFlightDistSq = activeGroundCombat
+                        ? com.x4yi.automata.ai.jobs.CombatTuning.GROUND_COMBAT_FLIGHT_PATH_DIST_SQ
+                        : com.x4yi.automata.ai.jobs.CombatTuning.DEFAULT_FLIGHT_PATH_DIST_SQ;
+                boolean farOrHigh = goal.distanceSq(startPos) > minFlightDistSq
+                        || Math.abs(goal.getY() - startPos.getY()) >= com.x4yi.automata.ai.jobs.CombatTuning.FLIGHT_PATH_MIN_DY;
                 if (airborne) {
                     allowFlight = true;
                 } else if (farOrHigh

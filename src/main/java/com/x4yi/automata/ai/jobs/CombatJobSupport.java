@@ -165,7 +165,7 @@ public final class CombatJobSupport {
             return;
         }
         state.lastEngagedTick = now;
-        if ((bot.isFlightActive() || !bot.onGround)
+        if (bot.getFlightController().isEffectivelyAirborne(bot)
                 && AerialCombatController.flyAwayFromThreat(ctx, bot, threat, now)) {
             ctx.stopGroundNavigation();
             return;
@@ -214,6 +214,9 @@ public final class CombatJobSupport {
             state.lowDamageStreak = 0;
             state.preferSecondaryWeaponUntilTick = -1L;
             state.unseenTicks = 0;
+            state.targetGroundedTicks = 0;
+            state.aerialHoverGliding = false;
+            state.cachedTacticalLandTick = Long.MIN_VALUE;
         }
         state.activeTargetId = target.getEntityId();
         state.lastEngagedTick = now;
@@ -225,10 +228,19 @@ public final class CombatJobSupport {
                     target.getEntityId(), now, 10L, () -> AdaptiveThreatAnalyzer.analyzeThreat(bot, target));
             boolean isRangedRole = !(target instanceof EntityEnderman)
                     && RangedCombatController.hasReadyRangedWeapon(bot);
+            com.x4yi.automata.coordination.CombatDomain claimDomain =
+                    com.x4yi.automata.movement.SwimController.isDeepWaterForCombat(bot, target)
+                            ? com.x4yi.automata.coordination.CombatDomain.AQUATIC
+                            : (bot.getFlightController().isEffectivelyAirborne(bot)
+                                    || (com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(bot)
+                                            && AerialCombatController.isAerialEnemy(ctx.getWorld(), target, state.aerialPosScratch))
+                                    ? com.x4yi.automata.coordination.CombatDomain.AERIAL
+                                    : com.x4yi.automata.coordination.CombatDomain.GROUND);
             ctx.getBlackboard().tryClaimTarget(
                     bot.getEntityId(),
                     target.getEntityId(),
                     isRangedRole,
+                    claimDomain,
                     distSq,
                     threat.recommendedMeleeSlots(),
                     now,
@@ -248,7 +260,7 @@ public final class CombatJobSupport {
                 || (directive.fleeWhenSwelling() && ModCompatBridge.isImminentSwellingExplosive(target)))
                 && distSq < 36.0D;
         if (creeperFlee) {
-            if ((bot.isFlightActive() || !bot.onGround)
+            if (bot.getFlightController().isEffectivelyAirborne(bot)
                     && AerialCombatController.flyAwayFromThreat(ctx, bot, target, now)) {
                 ctx.stopGroundNavigation();
                 return;
@@ -261,8 +273,7 @@ public final class CombatJobSupport {
             return;
         }
 
-        boolean airborneWithWings = bot.isFlightActive()
-                || (!bot.onGround && com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(bot));
+        boolean airborneWithWings = bot.getFlightController().isEffectivelyAirborne(bot);
         if (!airborneWithWings && ProjectileDodgeController.tryDodgeIncomingProjectile(ctx, bot, target)) {
             if (!EquipmentSelector.isBowItem(bot.getHeldItemMainhand())) {
                 WeaponCombatProfile dodgeProfile = WeaponCombatProfile.resolve(bot.getHeldItemMainhand());
@@ -390,7 +401,13 @@ public final class CombatJobSupport {
                 || (target instanceof EntityCreeper creeper && creeper.getCreeperState() > 0);
         boolean waitingTurn = coop
                 && inTurnRange
-                && !ctx.getBlackboard().tryClaimAttackTurn(bot.getEntityId(), target.getEntityId(), now, TURN_CLAIM_TTL_TICKS, allowFocus);
+                && !ctx.getBlackboard().tryClaimAttackTurn(
+                        bot.getEntityId(),
+                        target.getEntityId(),
+                        com.x4yi.automata.coordination.CombatDomain.GROUND,
+                        now,
+                        TURN_CLAIM_TTL_TICKS,
+                        allowFocus);
         if (directive.waitForLandingWhenMelee() && (target.posY - bot.posY) > 2.2D) {
             ctx.stopNavigation();
             ctx.getMovement().lookSmoothlyAt(target.posX, target.posY + target.getEyeHeight(), target.posZ);
@@ -414,13 +431,17 @@ public final class CombatJobSupport {
 
         boolean rapidBrawler = profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.RAPID_BRAWLER;
         boolean critMeleeStyle = !rapidBrawler
-                && (profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.HEAVY_BREAKER
-                        || profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.STANDARD_MELEE
+                && (profile.prefersCrits()
                         || MeleeCombatController.isAxeOrSlowCritWeapon(bot)
                         || (directive.prioritizeCritOnLanding() && !directive.fleeWhenSwelling()));
+        boolean sameElevation = Math.abs(target.posY - bot.posY) <= CombatTuning.DIRECT_MELEE_MAX_DY;
+        boolean clearDirectApproach = sameElevation
+                && !bot.collidedHorizontally
+                && MeleeCombatController.isDirectApproachWalkable(ctx.getWorld(), bot, target, state.aerialPosScratch);
         if (!lowCeilingGap
                 && critMeleeStyle
                 && canSeeTarget
+                && clearDirectApproach
                 && hitboxDistSq <= Math.max(CRIT_APPROACH_RANGE_SQ, profile.getAttackRangeSq() + 4.0D)) {
             if (directive.avoidMeleeRush()
                     && !bot.isAttackReady()
@@ -434,8 +455,9 @@ public final class CombatJobSupport {
             return;
         }
 
+        double directEngageSq = Math.max(CombatTuning.DIRECT_MELEE_ENGAGE_MAX_SQ, profile.getAttackRangeSq() + 4.0D);
         boolean canHitLowGap = lowCeilingGap && hitboxDistSq <= LOW_GAP_ATTACK_RANGE_SQ && canSeeTarget;
-        if ((hitboxDistSq <= CLOSE_COMBAT_20HZ_SQ && canSeeTarget) || canHitLowGap) {
+        if ((hitboxDistSq <= directEngageSq && canSeeTarget && clearDirectApproach) || canHitLowGap) {
             if (bot.isHandActive() && bot.isAttackReady()) {
                 bot.resetActiveHand();
             }
@@ -473,11 +495,10 @@ public final class CombatJobSupport {
             if (hitboxDistSq <= effectiveRangeSq && bot.isAttackReady() && canStrikeThroughIFrames) {
                 MeleeCombatController.performMeleeStrike(ctx, bot, target, state, now, coop, !rapidBrawler);
             }
-        } else if (hitboxDistSq <= 36.0D
-                && Math.abs(target.posY - bot.posY) <= 1.5D
+        } else if (hitboxDistSq <= CombatTuning.DIRECT_MELEE_CHASE_MAX_SQ
                 && bot.onGround
-                && !bot.collidedHorizontally
-                && canSeeTarget) {
+                && canSeeTarget
+                && clearDirectApproach) {
             ctx.pauseNavigationForDirectControl();
             ctx.getMovement().lookSmoothlyAt(target.posX, aimY, target.posZ);
             bot.setSprinting(bot.getHunger() > 6.0F);
@@ -602,7 +623,7 @@ public final class CombatJobSupport {
             }
         }
         double distSq = bot.getDistanceSq(targetPos);
-        boolean airborne = !bot.onGround && !bot.isInWater() && !bot.isInLava();
+        boolean airborne = bot.getFlightController().isEffectivelyAirborne(bot);
         if (airborne && com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
             if (!com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(bot)
                     || (!ctx.getMovement().hasActivePath() && distSq <= ESCORT_DISTANCE_SQ)) {
@@ -674,6 +695,11 @@ public final class CombatJobSupport {
         state.activeTargetId = -1;
         state.unseenTicks = 0;
         state.committedTargetUntilTick = -1L;
+        state.targetGroundedTicks = 0;
+        state.aerialHoverGliding = false;
+        state.cachedTacticalLandTick = Long.MIN_VALUE;
+        state.activeCombatTactic = AerialCombatController.AerialTactic.GROUND_ONLY;
+        state.tacticCommitUntilTick = -1L;
         if (prevId >= 0) {
             ctx.getBlackboard().releaseTarget(bot.getEntityId(), prevId);
             ctx.getBlackboard().releaseVengeanceSlam(bot.getEntityId(), prevId);
@@ -723,9 +749,16 @@ public final class CombatJobSupport {
         long lastConsumableDrinkTick = -100L;
         int targetGroundedTicks = 0;
         boolean aerialHoverGliding = false;
+        AerialCombatController.AerialTactic activeCombatTactic = AerialCombatController.AerialTactic.GROUND_ONLY;
+        long tacticCommitUntilTick = -1L;
+        final AerialCombatController.CombatUtilitySnapshot aerialUtilitySnapshot =
+                new AerialCombatController.CombatUtilitySnapshot();
         long cachedEmergencyLandTick = Long.MIN_VALUE;
         boolean cachedEmergencyLandFound = false;
         final double[] cachedEmergencyLandXyz = new double[3];
+        long cachedTacticalLandTick = Long.MIN_VALUE;
+        boolean cachedTacticalLandFound = false;
+        final double[] cachedTacticalLandXyz = new double[3];
         double aerialOrbitPhase;
         final double[] aerialPredScratch = new double[3];
         final double[] aerialSepScratch = new double[3];
@@ -733,6 +766,11 @@ public final class CombatJobSupport {
         final int[] aerialRankScratch = new int[2];
         final float[] aerialAimScratch = new float[2];
         final BlockPos.MutableBlockPos aerialPosScratch = new BlockPos.MutableBlockPos();
+
+        public boolean isOverwatchFlightActive() {
+            return activeCombatTactic == AerialCombatController.AerialTactic.AERIAL_RANGED_OVERWATCH
+                    || activeCombatTactic == AerialCombatController.AerialTactic.AIR_VS_AIR_DOGFIGHT;
+        }
 
         CombatTacticsState(int initialFlankSign) {
             this.strafeDir = initialFlankSign;

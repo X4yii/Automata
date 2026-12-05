@@ -61,7 +61,7 @@ final class MeleeCombatController {
                 bot.getJumpHelper().setJumping();
                 return;
             }
-            if (fallingCrit || bot.onGround || bot.isInWater() || bot.isFlightActive()) {
+            if (fallingCrit || bot.onGround || bot.isInWater() || bot.isFlightActive() || jumpTimedOut) {
                 if (fallingCrit) {
                     bot.setSprinting(false);
                 }
@@ -69,6 +69,8 @@ final class MeleeCombatController {
                 performMeleeStrike(ctx, bot, target, state, now, coop);
                 return;
             }
+            applyCombatStrafe(ctx, bot, target, state, 0.55F, state.strafeDir * 0.45F, false, now);
+            return;
         }
 
         if (!bot.isAttackReady() && hitboxDistSq < AXE_SPACE_MIN_SQ) {
@@ -78,12 +80,14 @@ final class MeleeCombatController {
         }
 
         if (bot.isAttackReady()) {
-            bot.setSprinting(false);
-            float[] input = CombatJobSupport.computeCombatStrafeInput(hitboxDistSq, false, false, false, state.strafeDir);
-            applyCombatStrafe(ctx, bot, target, state, input[0], input[1], false, now);
-            if (bot.onGround && hitboxDistSq > effectiveRangeSq) {
-                bot.getJumpHelper().setJumping();
-            } else if (bot.isInWater() && target.posY > bot.posY + 0.6D) {
+            if (hitboxDistSq > effectiveRangeSq) {
+                applyCombatStrafe(ctx, bot, target, state, 1.0F, state.strafeDir * 0.40F, true, now);
+            } else {
+                bot.setSprinting(false);
+                float[] input = CombatJobSupport.computeCombatStrafeInput(hitboxDistSq, false, false, false, state.strafeDir);
+                applyCombatStrafe(ctx, bot, target, state, input[0], input[1], false, now);
+            }
+            if (bot.isInWater() && target.posY > bot.posY + 0.6D) {
                 bot.getJumpHelper().setJumping();
             }
         } else {
@@ -129,7 +133,12 @@ final class MeleeCombatController {
         bot.setSprinting(false);
         state.sTapUntilTick = applySTap ? now + 3L : -1L;
         if (coop) {
-            ctx.getBlackboard().releaseAttackTurn(bot.getEntityId(), target.getEntityId(), now);
+            com.x4yi.automata.coordination.CombatDomain domain = bot.getFlightController().isEffectivelyAirborne(bot)
+                    ? com.x4yi.automata.coordination.CombatDomain.AERIAL
+                    : (bot.isInActiveAquaticCombat()
+                            ? com.x4yi.automata.coordination.CombatDomain.AQUATIC
+                            : com.x4yi.automata.coordination.CombatDomain.GROUND);
+            ctx.getBlackboard().releaseAttackTurn(bot.getEntityId(), target.getEntityId(), domain, now);
         }
     }
 
@@ -143,7 +152,8 @@ final class MeleeCombatController {
             boolean allowSprintBunnyhop,
             long now) {
         if (ctx.getTaskConfig().isSquadCooperation() && now - state.lastStrafeFlipTick >= 6L) {
-            double assignedAngle = ctx.getBlackboard().getAssignedFlankAngleRad(bot.getEntityId(), target.getEntityId(), now);
+            double assignedAngle = ctx.getBlackboard().getAssignedFlankAngleRad(
+                    bot.getEntityId(), target.getEntityId(), com.x4yi.automata.coordination.CombatDomain.GROUND, now);
             if (!Double.isNaN(assignedAngle)) {
                 double currentAngle = Math.atan2(bot.posZ - target.posZ, bot.posX - target.posX);
                 double diff = Math.atan2(Math.sin(assignedAngle - currentAngle), Math.cos(assignedAngle - currentAngle));
@@ -210,7 +220,10 @@ final class MeleeCombatController {
         java.util.List<EntityLivingBase> friendlies = ctx.getNearbyFriendlies(6.0D);
         for (int i = 0, n = friendlies.size(); i < n; i++) {
             EntityLivingBase other = friendlies.get(i);
-            if (!(other instanceof EntityAutomaton ally) || ally == self || !ally.isEntityAlive()) {
+            if (!(other instanceof EntityAutomaton ally)
+                    || ally == self
+                    || !ally.isEntityAlive()
+                    || ally.isFlightActive()) {
                 continue;
             }
             if (Math.abs(ally.posY - cy) <= 1.8D) {
@@ -360,6 +373,70 @@ final class MeleeCombatController {
                 if (dx * dx + dz * dz <= 4.0D && CombatTargetingService.isValidCombatCandidate(ctx, entity)) {
                     return false;
                 }
+            }
+        }
+        return true;
+    }
+
+    static boolean isDirectApproachWalkable(
+            WorldServer world,
+            EntityAutomaton bot,
+            EntityLivingBase target,
+            BlockPos.MutableBlockPos cursor) {
+        double dx = target.posX - bot.posX;
+        double dz = target.posZ - bot.posZ;
+        double horizDist = Math.sqrt(dx * dx + dz * dz);
+        if (horizDist <= 0.45D) {
+            return true;
+        }
+        int samples = Math.max(1, (int) Math.ceil(horizDist / 0.75D));
+        int baseY = net.minecraft.util.math.MathHelper.floor(bot.posY + 0.1D);
+        for (int i = 1; i <= samples; i++) {
+            double t = (double) i / (samples + 1);
+            int bx = net.minecraft.util.math.MathHelper.floor(bot.posX + dx * t);
+            int bz = net.minecraft.util.math.MathHelper.floor(bot.posZ + dz * t);
+            cursor.setPos(bx, baseY, bz);
+            if (!world.isBlockLoaded(cursor)) {
+                return false;
+            }
+            net.minecraft.block.state.IBlockState feetState = world.getBlockState(cursor);
+            byte feetType = com.x4yi.automata.movement.CellClassifier.classify(world, cursor, feetState);
+            if (feetType == com.x4yi.automata.navigation.BlockCellType.HAZARD
+                    || feetType == com.x4yi.automata.navigation.BlockCellType.WATER
+                    || feetType == com.x4yi.automata.navigation.BlockCellType.TALL_OBSTACLE) {
+                return false;
+            }
+            int headOffset = 1;
+            if (feetType == com.x4yi.automata.navigation.BlockCellType.SOLID) {
+                AxisAlignedBB box = feetState.getCollisionBoundingBox(world, cursor);
+                if (box == null || box.maxY > 0.60D) {
+                    return false;
+                }
+                headOffset = 2;
+            }
+            for (int h = 1; h <= headOffset; h++) {
+                cursor.setPos(bx, baseY + h, bz);
+                if (!com.x4yi.automata.movement.CellClassifier.isAir(world, cursor)) {
+                    return false;
+                }
+            }
+            boolean hasFloor = false;
+            for (int drop = 1; drop <= 2; drop++) {
+                cursor.setPos(bx, baseY - drop, bz);
+                net.minecraft.block.state.IBlockState floorState = world.getBlockState(cursor);
+                byte floorType = com.x4yi.automata.movement.CellClassifier.classify(world, cursor, floorState);
+                if (floorType == com.x4yi.automata.navigation.BlockCellType.HAZARD
+                        || floorType == com.x4yi.automata.navigation.BlockCellType.WATER
+                        || floorType == com.x4yi.automata.navigation.BlockCellType.TALL_OBSTACLE) {
+                    return false;
+                }
+                if (floorType == com.x4yi.automata.navigation.BlockCellType.SOLID) {
+                    hasFloor = true;
+                    break;
+                }
+            }
+            if (!hasFloor) {
+                return false;
             }
         }
         return true;

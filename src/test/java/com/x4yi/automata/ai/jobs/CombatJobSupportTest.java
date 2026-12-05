@@ -122,11 +122,11 @@ class CombatJobSupportTest {
 
     @Test
     void aquaticCombatMaintainsForwardMomentumInAquaAcrobatics() {
-        float[] aquaApproach = AquaticCombatController.computeAquaticApproachInputs(true, -0.5D, false, 1);
+        float[] aquaApproach = AquaticCombatController.computeAquaticApproachInputs(true, false, 1);
         assertTrue(aquaApproach[0] > 0.5F);
         assertTrue(Math.abs(aquaApproach[1]) > 0.5F);
 
-        float[] vanillaStrike = AquaticCombatController.computeAquaticApproachInputs(false, 0.2D, true, -1);
+        float[] vanillaStrike = AquaticCombatController.computeAquaticApproachInputs(false, true, -1);
         assertTrue(vanillaStrike[0] > 0.8F);
         assertTrue(vanillaStrike[1] < 0.0F);
     }

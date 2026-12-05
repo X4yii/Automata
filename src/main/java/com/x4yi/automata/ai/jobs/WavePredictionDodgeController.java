@@ -204,7 +204,7 @@ public final class WavePredictionDodgeController {
     };
 
     private static boolean applyEscape(AutomatonAIContext ctx, EntityAutomaton bot, double dirX, double dirZ, long now) {
-        if ((bot.isFlightActive() || !bot.onGround) && FlightProviderRegistry.canFly(bot)) {
+        if (bot.getFlightController().isEffectivelyAirborne(bot) && FlightProviderRegistry.canFly(bot)) {
             ctx.stopGroundNavigation();
             ctx.setUrgentMovement(true);
             if (bot.isEating()) {

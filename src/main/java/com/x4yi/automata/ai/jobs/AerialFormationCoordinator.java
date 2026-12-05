@@ -75,14 +75,17 @@ final class AerialFormationCoordinator {
         double currentAzimuth = (dx * dx + dz * dz > MIN_AZIMUTH_HORIZ_DIST * MIN_AZIMUTH_HORIZ_DIST)
                 ? Math.atan2(dz, dx)
                 : (botId * FALLBACK_ANGLE_SEED);
-        double assignedAzimuth = coop ? board.getAssignedFlankAngleRad(botId, targetId, now) : Double.NaN;
+        double assignedAzimuth = coop
+                ? board.getAssignedFlankAngleRad(botId, targetId, com.x4yi.automata.coordination.CombatDomain.AERIAL, now)
+                : Double.NaN;
         double angularSpeed = computeClampedOrbitAngularSpeed(orbitRadius);
         double azimuth = Double.isNaN(assignedAzimuth)
                 ? currentAzimuth + state.strafeDir * SOLO_ORBIT_STEP_RAD
                 : assignedAzimuth + (now * angularSpeed);
 
         int rank = 0;
-        if (coop && board.getAssignedMeleeRankAndTotal(botId, targetId, now, rankOut)) {
+        if (coop && board.getAssignedMeleeRankAndTotal(
+                botId, targetId, com.x4yi.automata.coordination.CombatDomain.AERIAL, now, rankOut)) {
             rank = rankOut[0];
         }
         double altitudeBonus = baseAltitudeOffset + (rank % MELEE_ALTITUDE_BANDS) * MELEE_ALTITUDE_BAND_STEP;

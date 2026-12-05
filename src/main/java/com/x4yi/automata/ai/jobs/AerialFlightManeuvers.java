@@ -117,6 +117,16 @@ final class AerialFlightManeuvers {
             double desiredY,
             double z,
             BlockPos.MutableBlockPos cursor) {
+        return clampSafeAerialY(world, x, desiredY, z, SURFACE_CLEARANCE_Y, cursor);
+    }
+
+    static double clampSafeAerialY(
+            WorldServer world,
+            double x,
+            double desiredY,
+            double z,
+            double floorClearance,
+            BlockPos.MutableBlockPos cursor) {
         double clamped = MathHelper.clamp(desiredY, MIN_WORLD_Y, MAX_WORLD_Y);
         int bx = MathHelper.floor(x);
         int bz = MathHelper.floor(z);
@@ -136,7 +146,8 @@ final class AerialFlightManeuvers {
             Material mat = world.getBlockState(cursor).getMaterial();
             if (mat.blocksMovement() || mat == Material.WATER || mat == Material.LAVA || mat == Material.FIRE) {
                 hazardousFloor = mat == Material.LAVA || mat == Material.FIRE || mat == Material.WATER;
-                floorMinY = Math.max(floorMinY, y + SURFACE_CLEARANCE_Y);
+                double clearance = hazardousFloor ? SURFACE_CLEARANCE_Y : floorClearance;
+                floorMinY = Math.max(floorMinY, y + clearance);
                 clamped = Math.max(clamped, floorMinY);
                 break;
             }
@@ -306,22 +317,58 @@ final class AerialFlightManeuvers {
         return found;
     }
 
-    static boolean findSafeEmergencyLandingPoint(
+    static boolean findTacticalLandingPointNearTargetCached(
             WorldServer world,
             EntityAutomaton bot,
+            double targetX,
+            double targetY,
+            double targetZ,
+            CombatJobSupport.CombatTacticsState state,
+            long now,
+            double[] outXyz) {
+        if (state.cachedTacticalLandTick != Long.MIN_VALUE
+                && now >= state.cachedTacticalLandTick
+                && (now - state.cachedTacticalLandTick) < EMERGENCY_LAND_CACHE_TICKS) {
+            if (state.cachedTacticalLandFound) {
+                outXyz[0] = state.cachedTacticalLandXyz[0];
+                outXyz[1] = state.cachedTacticalLandXyz[1];
+                outXyz[2] = state.cachedTacticalLandXyz[2];
+                return true;
+            }
+            return false;
+        }
+        boolean found = findTacticalLandingPointNearTarget(
+                world, bot, targetX, targetY, targetZ, state.aerialPosScratch, state.cachedTacticalLandXyz);
+        state.cachedTacticalLandTick = now;
+        state.cachedTacticalLandFound = found;
+        if (found) {
+            outXyz[0] = state.cachedTacticalLandXyz[0];
+            outXyz[1] = state.cachedTacticalLandXyz[1];
+            outXyz[2] = state.cachedTacticalLandXyz[2];
+        }
+        return found;
+    }
+
+    static boolean findTacticalLandingPointNearTarget(
+            WorldServer world,
+            EntityAutomaton bot,
+            double targetX,
+            double targetY,
+            double targetZ,
             BlockPos.MutableBlockPos cursor,
             double[] outXyz) {
         int originX = MathHelper.floor(bot.posX);
         int originY = Math.min(MAX_WORLD_BLOCK_Y, MathHelper.floor(bot.posY));
         int originZ = MathHelper.floor(bot.posZ);
-        double bestDistSq = Double.MAX_VALUE;
+        int startY = Math.max(1, originY - 1);
+        double bestScore = Double.MAX_VALUE;
         boolean found = false;
         for (int dx = -EMERGENCY_LAND_RADIUS; dx <= EMERGENCY_LAND_RADIUS; dx += 2) {
             for (int dz = -EMERGENCY_LAND_RADIUS; dz <= EMERGENCY_LAND_RADIUS; dz += 2) {
                 int x = originX + dx;
                 int z = originZ + dz;
                 int minY = Math.max(1, originY - EMERGENCY_LAND_DEPTH);
-                for (int y = originY; y >= minY; y--) {
+                for (int y = startY; y >= minY; y--) {
                     cursor.setPos(x, y, z);
                     if (!world.isBlockLoaded(cursor)) {
                         break;
@@ -330,11 +377,64 @@ final class AerialFlightManeuvers {
                     if (mat == Material.LAVA || mat == Material.FIRE || mat == Material.WATER) {
                         break;
                     }
-                    if (mat.blocksMovement()) {
+                    if (CellClassifier.isSolidSupport(world, cursor)) {
                         cursor.setPos(x, y + 1, z);
-                        boolean aboveClear = CellClassifier.isPassable(world, cursor);
+                        boolean aboveClear = CellClassifier.isAir(world, cursor);
                         cursor.setPos(x, y + 2, z);
-                        if (aboveClear && CellClassifier.isPassable(world, cursor)) {
+                        if (aboveClear && CellClassifier.isAir(world, cursor)) {
+                            double lx = x + 0.5D;
+                            double ly = y + 1.0D;
+                            double lz = z + 0.5D;
+                            double tdx = lx - targetX;
+                            double tdy = ly - targetY;
+                            double tdz = lz - targetZ;
+                            double score = (tdx * tdx + tdz * tdz) + (tdy * tdy * 1.5D) + ((dx * dx + dz * dz) * 0.25D);
+                            if (score < bestScore) {
+                                bestScore = score;
+                                outXyz[0] = lx;
+                                outXyz[1] = ly;
+                                outXyz[2] = lz;
+                                found = true;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    static boolean findSafeEmergencyLandingPoint(
+            WorldServer world,
+            EntityAutomaton bot,
+            BlockPos.MutableBlockPos cursor,
+            double[] outXyz) {
+        int originX = MathHelper.floor(bot.posX);
+        int originY = Math.min(MAX_WORLD_BLOCK_Y, MathHelper.floor(bot.posY));
+        int originZ = MathHelper.floor(bot.posZ);
+        int startY = Math.max(1, originY - 1);
+        double bestDistSq = Double.MAX_VALUE;
+        boolean found = false;
+        for (int dx = -EMERGENCY_LAND_RADIUS; dx <= EMERGENCY_LAND_RADIUS; dx += 2) {
+            for (int dz = -EMERGENCY_LAND_RADIUS; dz <= EMERGENCY_LAND_RADIUS; dz += 2) {
+                int x = originX + dx;
+                int z = originZ + dz;
+                int minY = Math.max(1, originY - EMERGENCY_LAND_DEPTH);
+                for (int y = startY; y >= minY; y--) {
+                    cursor.setPos(x, y, z);
+                    if (!world.isBlockLoaded(cursor)) {
+                        break;
+                    }
+                    Material mat = world.getBlockState(cursor).getMaterial();
+                    if (mat == Material.LAVA || mat == Material.FIRE || mat == Material.WATER) {
+                        break;
+                    }
+                    if (CellClassifier.isSolidSupport(world, cursor)) {
+                        cursor.setPos(x, y + 1, z);
+                        boolean aboveClear = CellClassifier.isAir(world, cursor);
+                        cursor.setPos(x, y + 2, z);
+                        if (aboveClear && CellClassifier.isAir(world, cursor)) {
                             double dSq = dx * dx + dz * dz;
                             if (dSq < bestDistSq) {
                                 bestDistSq = dSq;

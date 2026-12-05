@@ -18,7 +18,7 @@ final class AerialMeleeCombatHandler {
     private static final String DEC_VENGEANCE = "Aerial vengeance slam";
     private static final float DOGFIGHT_TURN_DEG = 24.0F;
     private static final double ATTACK_RANGE_SQ = 9.0D;
-    private static final double TURN_CLAIM_MAX_DIST_SQ = 144.0D;
+    private static final double TURN_CLAIM_MAX_DIST_SQ = CombatTuning.AERIAL_TURN_CLAIM_MAX_DIST_SQ;
     private static final long TURN_CLAIM_TTL_TICKS = 14L;
     private static final double READY_SOON_WINDOW_TICKS = 4.0D;
     private static final double POLEARM_MIN_ORBIT = 2.6D;
@@ -168,9 +168,18 @@ final class AerialMeleeCombatHandler {
         } else if (eligibleForTurn) {
             boolean allowFocus = rapidBrawler || duelist || directive.highPriorityFocus() || bot.hurtTime > 0;
             hasStrikeTurn = board.tryClaimAttackTurn(
-                    bot.getEntityId(), target.getEntityId(), now, TURN_CLAIM_TTL_TICKS, allowFocus);
+                    bot.getEntityId(),
+                    target.getEntityId(),
+                    com.x4yi.automata.coordination.CombatDomain.AERIAL,
+                    now,
+                    TURN_CLAIM_TTL_TICKS,
+                    allowFocus);
         } else {
-            board.releaseAttackTurn(bot.getEntityId(), target.getEntityId(), now);
+            board.releaseAttackTurn(
+                    bot.getEntityId(),
+                    target.getEntityId(),
+                    com.x4yi.automata.coordination.CombatDomain.AERIAL,
+                    now);
             hasStrikeTurn = false;
         }
 
@@ -204,7 +213,7 @@ final class AerialMeleeCombatHandler {
             interceptY = state.aerialPredScratch[1] + interceptYOffset;
         }
         interceptY = AerialFlightManeuvers.clampSafeAerialY(
-                world, interceptX, interceptY, interceptZ, state.aerialPosScratch);
+                world, interceptX, interceptY, interceptZ, CombatTuning.AERIAL_MELEE_LOW_FLOOR_CLEARANCE, state.aerialPosScratch);
 
         AerialFlightManeuvers.flyTowardAnchor3D(
                 world, bot, now, interceptX, interceptY, interceptZ, boomAndZoom, DOGFIGHT_TURN_DEG, state.aerialPosScratch);

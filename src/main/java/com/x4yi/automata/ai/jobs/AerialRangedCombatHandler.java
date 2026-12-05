@@ -51,7 +51,8 @@ final class AerialRangedCombatHandler {
             EntityLivingBase target,
             CombatJobSupport.CombatTacticsState state,
             double distSq,
-            long now) {
+            long now,
+            boolean overwatchMode) {
         if (!RangedAmmoResolver.equipRangedIfReady(bot)) {
             RangedCombatController.warnIfOnlyExplosiveArrows(ctx, bot, state, now);
             CombatJobSupport.cancelBowDraw(bot);
@@ -106,7 +107,7 @@ final class AerialRangedCombatHandler {
                 EntityLivingBase alt = RangedCombatController.findAlternativeClearBowTarget(ctx, bot, aimTarget);
                 if (alt != null
                         && CombatJobSupport.isTargetWithinLeash(state.leashAnchor, state.leashRadius, alt.posX, alt.posY, alt.posZ)
-                        && AerialCombatController.isAerialEnemy(world, alt, state.aerialPosScratch)) {
+                        && (overwatchMode || AerialCombatController.isAerialEnemy(world, alt, state.aerialPosScratch))) {
                     ctx.getBlackboard().releaseTarget(bot.getEntityId(), target.getEntityId());
                     aimTarget = alt;
                     state.activeTargetId = alt.getEntityId();

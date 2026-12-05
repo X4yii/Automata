@@ -100,6 +100,7 @@ final class CombatTargetingService {
         com.x4yi.automata.ai.BotLoadoutProfile loadout = ctx.getLoadoutProfile();
         WeaponCombatProfile botWeaponProfile = loadout.mainHandProfile();
         boolean botIsRanged = loadout.hasReadyRangedWeapon();
+        boolean botCanFly = com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(bot);
         boolean botIsVengeance = loadout.hasBookOfVengeance()
                 && botWeaponProfile.getRole() == WeaponCombatProfile.CombatRole.SPECIAL_CASTER;
         CombatJobSupport.CombatTacticsState tacticsState = ctx.getCombatTacticsState();
@@ -196,25 +197,46 @@ final class CombatTargetingService {
                 baseScore *= targetLocked ? 0.45D : 0.72D;
             }
 
+            boolean candidateAerial = threatProfile.has(AdaptiveThreatAnalyzer.ThreatTrait.AERIAL);
+            if (botCanFly && candidateAerial) {
+                baseScore *= CombatTuning.AERIAL_TARGET_WING_BOT_MULT;
+            }
+            boolean unreachableCoveredFlyer = !botCanFly
+                    && !botIsRanged
+                    && candidateAerial
+                    && (candidate.posY - bot.posY) > CombatTuning.GROUND_MELEE_UNREACHABLE_FLYER_DY
+                    && squadCoop
+                    && ctx.getBlackboard().hasAerialCoverage(candidate.getEntityId(), bot.getEntityId(), now);
+            if (unreachableCoveredFlyer) {
+                baseScore *= CombatTuning.GROUND_MELEE_COVERED_FLYER_PENALTY;
+            }
+            com.x4yi.automata.coordination.CombatDomain queryDomain =
+                    com.x4yi.automata.movement.SwimController.isDeepWaterForCombat(bot, candidate)
+                            ? com.x4yi.automata.coordination.CombatDomain.AQUATIC
+                            : ((botCanFly && candidateAerial)
+                                    ? com.x4yi.automata.coordination.CombatDomain.AERIAL
+                                    : com.x4yi.automata.coordination.CombatDomain.GROUND);
             int meleeOnTarget = squadCoop
-                    ? ctx.getBlackboard().getAssignedMeleeCount(candidate.getEntityId(), bot.getEntityId(), botIsRanged ? 0.0D : distSq, now)
+                    ? ctx.getBlackboard().getAssignedMeleeCount(
+                            candidate.getEntityId(), bot.getEntityId(), queryDomain, botIsRanged ? 0.0D : distSq, now)
                     : 0;
             boolean rangedYieldsToMelee = botIsRanged
                     && meleeOnTarget > 0
                     && !threatProfile.has(AdaptiveThreatAnalyzer.ThreatTrait.BOSS_TIER)
-                    && !threatProfile.has(AdaptiveThreatAnalyzer.ThreatTrait.AERIAL)
+                    && !candidateAerial
                     && candidate.getHealth() <= 40.0F;
             if (rangedYieldsToMelee) {
                 baseScore *= 2.2D;
             }
             boolean slotSaturated = !botIsRanged && meleeOnTarget >= threatProfile.recommendedMeleeSlots();
-            boolean turnBusy = !botIsRanged && ctx.getBlackboard().isTurnHeldByOther(bot.getEntityId(), candidate.getEntityId(), now);
+            boolean turnBusy = !botIsRanged
+                    && ctx.getBlackboard().isTurnHeldByOther(bot.getEntityId(), candidate.getEntityId(), queryDomain, now);
             boolean contested = squadCoop
                     && !primedCreeper
                     && !threatensVulnerable
                     && !threatProfile.has(AdaptiveThreatAnalyzer.ThreatTrait.BOSS_TIER)
                     && !directive.highPriorityFocus()
-                    && (slotSaturated || turnBusy || rangedYieldsToMelee);
+                    && (slotSaturated || turnBusy || rangedYieldsToMelee || unreachableCoveredFlyer);
 
             double optimisticScore = isRangedOrSpecial ? baseScore * RANGED_THREAT_WEIGHT : baseScore;
             if (contested) {
