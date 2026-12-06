@@ -697,6 +697,46 @@ class AutomatonPathfinderTest {
         assertTrue(penaltyDetour.length() >= 3);
     }
 
+    @Test
+    void wingFlightCrossesGapWithFlyAndGlideDownActions() {
+        SyntheticWorld world = new SyntheticWorld();
+        world.fillFloor(0, 2, 69, -1, 1, BlockCellType.SOLID);
+        world.fillFloor(8, 10, 67, -1, 1, BlockCellType.SOLID);
+
+        PathfindingSettings wingSettings = PathfindingSettings.defaults(false, false).withWingFlight(true);
+        PathResult result = AutomatonPathfinder.findPath(world, 1, 70, 0, 9, 68, 0, wingSettings, null);
+
+        assertTrue(result.isComplete());
+        boolean sawFlyOrGlide = false;
+        for (int i = 0; i < result.length(); i++) {
+            byte action = result.getAction(i);
+            if (action == PathNodeAction.FLY || action == PathNodeAction.GLIDE_DOWN) {
+                sawFlyOrGlide = true;
+                break;
+            }
+        }
+        assertTrue(sawFlyOrGlide);
+    }
+
+    @Test
+    void wingFlightPrefersFlyingOverWalkingForLongDistanceTravel() {
+        SyntheticWorld world = new SyntheticWorld();
+        world.fillFloor(0, 20, 63, -2, 2, BlockCellType.SOLID);
+
+        PathfindingSettings wingSettings = PathfindingSettings.defaults(false, false).withWingFlight(true);
+        PathResult result = AutomatonPathfinder.findPath(world, 0, 64, 0, 18, 64, 0, wingSettings, null);
+
+        assertTrue(result.isComplete());
+        boolean usedFly = false;
+        for (int i = 0; i < result.length(); i++) {
+            if (result.getAction(i) == PathNodeAction.FLY || result.getAction(i) == PathNodeAction.GLIDE_DOWN) {
+                usedFly = true;
+                break;
+            }
+        }
+        assertTrue(usedFly, "Long-distance wing pathfinding should prefer FLY over walking");
+    }
+
     private static final class SyntheticWorld implements INavigationWorldView {
         private final Map<Long, Byte> cells = new HashMap<>();
 

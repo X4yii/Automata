@@ -16,7 +16,7 @@ class ConfigEntryModelTest {
 
     @Test
     void wrapsForgeConfigElementsAndSupportsFilterResetAndApply() {
-        DummyConfigElement boolEl = new DummyConfigElement("CothInmune", Boolean.TRUE, ConfigGuiType.BOOLEAN, "coth");
+        DummyConfigElement boolEl = new DummyConfigElement("CothImmune", Boolean.TRUE, ConfigGuiType.BOOLEAN, "coth");
         DummyConfigElement.DummyCategoryElement root =
                 new DummyConfigElement.DummyCategoryElement("General", "general", Collections.<IConfigElement>singletonList(boolEl));
 

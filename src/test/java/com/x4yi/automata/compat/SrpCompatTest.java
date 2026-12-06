@@ -6,9 +6,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 
+import net.minecraft.nbt.NBTTagCompound;
+
 import org.junit.jupiter.api.Test;
 
 class SrpCompatTest {
+
+    public static final class MockSrpConfigWhiteTrue {
+        public static String[] COTHImmuneList = {"minecraft:creeper"};
+        public static boolean COTHImmuneListWhite = true;
+    }
+
+    public static final class MockSrpConfigWhiteFalse {
+        public static String[] COTHImmuneList = {"minecraft:creeper"};
+        public static boolean COTHImmuneListWhite = false;
+    }
 
     @Test
     void updatesNativeCothImmuneListInBlacklistAndWhitelistModes() {
@@ -29,6 +41,58 @@ class SrpCompatTest {
     }
 
     @Test
+    void readsSrpWhiteFlagCorrectly() {
+        assertTrue(SrpCompat.readInvertedFlag(MockSrpConfigWhiteTrue.class));
+        assertFalse(SrpCompat.readInvertedFlag(MockSrpConfigWhiteFalse.class));
+    }
+
+    @Test
+    void stripsTagWhenImmuneAndPreservesConversionProgressWhenSusceptible() {
+        NBTTagCompound data = new NBTTagCompound();
+        data.setInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG, 2);
+
+        SrpCompat.applyNativeImmunityTag(data, true);
+        assertFalse(data.hasKey(SrpCompat.SRP_COTH_IMMUNITY_TAG));
+
+        SrpCompat.applyNativeImmunityTag(data, false);
+        assertTrue(data.hasKey(SrpCompat.SRP_COTH_IMMUNITY_TAG));
+        assertEquals(1, data.getInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG));
+
+        data.setInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG, 2);
+        SrpCompat.applyNativeImmunityTag(data, false);
+        assertEquals(2, data.getInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG));
+
+        data.setInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG, 11);
+        SrpCompat.applyNativeImmunityTag(data, false);
+        assertEquals(11, data.getInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG));
+
+        data.setInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG, 0);
+        SrpCompat.applyNativeImmunityTag(data, false);
+        assertEquals(1, data.getInteger(SrpCompat.SRP_COTH_IMMUNITY_TAG));
+    }
+
+    @Test
+    void detectsCothPotionKeyAndSrpConversionStackFrames() {
+        assertTrue(SrpCompat.isCothPotionKey("srparasites", "coth"));
+        assertTrue(SrpCompat.isCothPotionKey("srparasites", "COTH_Effect"));
+        assertFalse(SrpCompat.isCothPotionKey("minecraft", "coth"));
+        assertFalse(SrpCompat.isCothPotionKey("srparasites", "bleed"));
+
+        StackTraceElement[] conversionTrace = {
+                new StackTraceElement("com.x4yi.automata.entity.EntityAutomaton", "setDead", "EntityAutomaton.java", 1180),
+                new StackTraceElement("net.minecraft.world.World", "removeEntity", "World.java", 1234),
+                new StackTraceElement("com.dhanantry.scapeandrunparasites.util.ParasiteEventEntity", "spawnInsider", "ParasiteEventEntity.java", 110)
+        };
+        assertTrue(SrpCompat.isSrpConversionStackTrace(conversionTrace));
+
+        StackTraceElement[] chunkUnloadTrace = {
+                new StackTraceElement("com.x4yi.automata.entity.EntityAutomaton", "onRemovedFromWorld", "EntityAutomaton.java", 1200),
+                new StackTraceElement("net.minecraft.world.World", "unloadEntities", "World.java", 1800)
+        };
+        assertFalse(SrpCompat.isSrpConversionStackTrace(chunkUnloadTrace));
+    }
+
+    @Test
     void resolvesSrpWeaponKindsAndBookOfVengeance() {
         assertEquals(SrpCompat.SrpWeaponKind.SCYTHE, SrpCompat.resolveSrpWeaponKindByPath("weapon_scythe"));
         assertEquals(SrpCompat.SrpWeaponKind.SCYTHE, SrpCompat.resolveSrpWeaponKindByPath("weapon_scythe_sentient"));
@@ -41,4 +105,3 @@ class SrpCompatTest {
         assertEquals(SrpCompat.SrpWeaponKind.NONE, SrpCompat.resolveSrpWeaponKindByPath("living_core"));
     }
 }
-

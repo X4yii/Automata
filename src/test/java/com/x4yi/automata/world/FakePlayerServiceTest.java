@@ -36,14 +36,17 @@ class FakePlayerServiceTest {
     }
 
     @Test
-    void resolveProfileUsesOwnerIdentityWhenEnabledAndRespectsNameLimit() {
+    void resolveProfileUsesDerivedOwnerIdentityWhenEnabledAndRespectsNameLimit() {
         UUID owner = UUID.fromString("12345678-1234-1234-1234-1234567890ab");
         GameProfile owned = FakePlayerService.resolveProfile(owner, true);
-        assertEquals(owner, owned.getId());
+        GameProfile ownedAgain = FakePlayerService.resolveProfile(owner, true);
+        assertEquals(owned.getId(), ownedAgain.getId());
+        assertFalse(owner.equals(owned.getId()));
         assertTrue(owned.getName().length() <= 16);
         assertEquals("[Auto:12345678]", owned.getName());
 
         GameProfile shared = FakePlayerService.resolveProfile(owner, false);
+        assertFalse(shared.getId().equals(owned.getId()));
         assertEquals("[Automata]", shared.getName());
     }
 }

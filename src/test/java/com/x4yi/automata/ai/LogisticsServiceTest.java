@@ -21,10 +21,8 @@ class LogisticsServiceTest {
     @Test
     void requiresProximityWithinOneBlockOfChestEdge() {
         BlockPos chest = new BlockPos(10, 64, 10);
-        // Standing right next to chest (within 1 block of edge)
         assertTrue(LogisticsService.isWithinOneBlockEdge(9.5D, 64.0D, 10.5D, chest));
         assertTrue(LogisticsService.isWithinOneBlockEdge(11.5D, 64.0D, 10.5D, chest));
-        // Too far (2+ blocks away)
         assertFalse(LogisticsService.isWithinOneBlockEdge(7.5D, 64.0D, 10.5D, chest));
         assertFalse(LogisticsService.isWithinOneBlockEdge(9.5D, 67.0D, 10.5D, chest));
     }
