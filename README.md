@@ -1,4 +1,4 @@
-# Automata (v1.3.0)
+# Automata (v1.4.0)
 
 Autonomous player-like agents with 3D navigation, tactical & aerial combat, survival instincts, logistics, and squad coordination for **Minecraft 1.12.2 (CleanroomMC)**.
 
@@ -14,20 +14,21 @@ Autonomous player-like agents with 3D navigation, tactical & aerial combat, surv
 
 ---
 
-## Features (`v1.3.0`)
+## Features (`v1.4.0`)
 
 ### Navigation, Movement & Safe Placement
 - **3D Asynchronous Pathfinding (`AutomatonPathfinder` + `WorldCacheManager`):**
   - Runs off the main server thread using primitive-backed section caches (`Long2ObjectOpenHashMap`) with invalidation on block placement, explosions, and chunk unloads.
-  - Parkour jumps (1–4 blocks), underwater swimming & shore exit, ladder climbing, and obstacle avoidance.
+  - Parkour jumps (1–4 blocks), underwater swimming & shore exit, ladder climbing, 3D Wings flight/glide paths (`AerialWaypointExecutor` with climb assist, midpoint horizon validation, and strict `GLIDE_DOWN -> WALK` touchdown), and obstacle avoidance.
 - **Modular Movement & Safe Construction:**
   - Dedicated controllers (`MotorController`, `CameraController`, `ParkourController`, `SwimController`, `PathController`, `MovementPace`).
   - `BlockPlacementService` validates reach, living-entity collisions, and claim permissions before placing pillars or bridges; includes waterdrop bucket refilling fix.
 
 ### Jobs, Tactical Combat & Squads
 - **Guard & Tactical Combat (`Guard`, `AggressiveGuard`, `Roam`):**
-  - Melee spacing, offhand shield blocking, parabolic bow aiming, aquatic combat (`AquaticCombatController`), projectile & wave dodging (`ProjectileDodgeController`, `WavePredictionDodgeController`), and `AdaptiveThreatAnalyzer`.
-  - Squad coordination (`SquadBlackboard`, `SquadSupplyService`, `WorldEntitySpatialIndex`, `BotLoadoutProfile`): shared block reservations, combat turn rotation, downed-ally rescue, and **0.5-block soft ally separation**.
+  - Shared `UtilityArbiter` driving brain priorities and aerial/ground combat tactics (`AERIAL_RANGED_OVERWATCH` for strategic winged archers in hordes/crowded fights, `TACTICAL_LAND_TO_ENGAGE`, and `AIR_VS_AIR_DOGFIGHT`).
+  - Melee spacing with walkable direct-approach checks, offhand shield blocking, parabolic bow aiming, aquatic combat (`AquaticCombatController`), projectile & wave dodging (`ProjectileDodgeController`, `WavePredictionDodgeController`), and `AdaptiveThreatAnalyzer`.
+  - Domain-aware squad coordination (`SquadBlackboard`, `SquadCombatCoordinator`, `CombatDomain`, `SquadSupplyService`, `WorldEntitySpatialIndex`, `BotLoadoutProfile`): isolated `GROUND`/`AERIAL`/`AQUATIC` melee slots, flank rings, and attack turns, shared block reservations, downed-ally rescue, and **0.5-block soft ally separation**.
 - **Work Jobs & Chest Logistics:**
   - `MineJob` (ore vein detection + `ModdedOreCatalog`), `LumberjackJob` (tree felling & replanting), `FarmerJob` (tilling, planting, harvesting), and `ExcavationJob` (area clearing + `BlockWorkQueue`).
   - `LogisticsService`: supports single, double, and modded chests with 1-block edge proximity checks and safe empty-inventory guards.
