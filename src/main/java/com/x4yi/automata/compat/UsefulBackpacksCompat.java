@@ -23,14 +23,23 @@ public final class UsefulBackpacksCompat {
     private static Method getCountMethod;
     private static Field allowStackingField;
 
+    private static volatile Boolean cachedLoaded;
+
     private UsefulBackpacksCompat() {}
 
     public static boolean isLoaded() {
-        try {
-            return Loader.isModLoaded(MOD_ID);
-        } catch (Throwable ignored) {
-            return false;
+        Boolean cached = cachedLoaded;
+        if (cached != null) {
+            return cached;
         }
+        boolean loaded;
+        try {
+            loaded = Loader.isModLoaded(MOD_ID);
+        } catch (Throwable ignored) {
+            loaded = false;
+        }
+        cachedLoaded = loaded;
+        return loaded;
     }
 
     private static void ensureReflection() {

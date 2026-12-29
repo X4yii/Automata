@@ -63,6 +63,58 @@ public final class AutomataConfig {
     @Config.RangeInt(min = 4, max = 48)
     public static int mineSearchRadius = 16;
 
+    @Config.Comment("Maximum distance in blocks from the owner that a Miner bot is allowed to accept ore targets.")
+    @Config.RangeInt(min = 6, max = 48)
+    public static int mineOwnerLeash = 18;
+
+    @Config.Comment("Maximum solid cover blocks in front of an ore that a Miner bot will dig through to reach it.")
+    @Config.RangeInt(min = 0, max = 4)
+    public static int minerMaxDigDepth = 2;
+
+    @Config.Comment("Ticks without moving closer or damaging the target block before the Miner marks a target as stalled.")
+    @Config.RangeInt(min = 20, max = 300)
+    public static int minerStallTimeoutTicks = 60;
+
+    @Config.Comment("Maximum cells scanned per tick during budgeted work scans (Miner, Lumberjack).")
+    @Config.RangeInt(min = 256, max = 16384)
+    public static int workScanBudgetPerTick = 2048;
+
+    @Config.Comment("Base blacklist duration in ticks for failed work targets before exponential backoff.")
+    @Config.RangeInt(min = 20, max = 1200)
+    public static int workBlacklistBaseTicks = 200;
+
+    @Config.Comment("Maximum blacklist duration in ticks for repeatedly unreachable work targets.")
+    @Config.RangeInt(min = 100, max = 12000)
+    public static int workBlacklistMaxTicks = 2400;
+
+    @Config.Comment("Vertical delta-Y squared weight in TargetScorer for work jobs.")
+    @Config.RangeDouble(min = 0.5D, max = 20.0D)
+    public static double targetScoreVerticalWeight = 3.0D;
+
+    @Config.Comment("Penalty per solid obstacle along line-of-sight in TargetScorer for work jobs.")
+    @Config.RangeDouble(min = 0.0D, max = 100.0D)
+    public static double targetScoreObstacleWeight = 12.0D;
+
+    @Config.Comment("Maximum tunnel length in blocks allowed for player-commanded TunnelJob.")
+    @Config.RangeInt(min = 4, max = 256)
+    public static int tunnelMaxLength = 64;
+
+    @Config.Comment("Maximum tree height in blocks accepted by NaturalTreeClassifier.")
+    @Config.RangeInt(min = 6, max = 64)
+    public static int maxNaturalTreeHeight = 36;
+
+    @Config.Comment("Maximum horizontal tree span in blocks accepted by NaturalTreeClassifier.")
+    @Config.RangeInt(min = 3, max = 24)
+    public static int maxNaturalTreeWidth = 14;
+
+    @Config.Comment("Minimum decayable leaf blocks near a log cluster for NaturalTreeClassifier.")
+    @Config.RangeInt(min = 1, max = 32)
+    public static int minNaturalTreeLeaves = 4;
+
+    @Config.Comment("Maximum height above local ground level allowed for RoamJob waypoints.")
+    @Config.RangeInt(min = 1, max = 16)
+    public static int roamMaxHeightAboveGround = 4;
+
     @Config.Comment("When true, automata owned by a player with client-side dynamic lights (e.g. OptiFine) hold a torch in offhand outside combat.")
     public static boolean preferTorchOffhandForDynamicLightOwners = false;
 
@@ -97,6 +149,9 @@ public final class AutomataConfig {
 
     @Config.Comment("Allow automata to continue working when their owner is offline (if false, automata pause when owner is offline or dead).")
     public static boolean workWhenOwnerOffline = false;
+
+    @Config.Comment("Blocks unauthorized external setDead() calls on server-side automata (e.g. despawners, lag cleaners, entity caps) and logs the caller.")
+    public static boolean protectFromExternalRemoval = true;
 
     @Config.Name("CothImmune")
     @Config.Comment("Makes automata natively immune to Scape and Run: Parasites COTH infection via SRP's immune list and srpcothimmunity tag.")
@@ -148,6 +203,244 @@ public final class AutomataConfig {
 
     @Config.Comment("Last Automata version for which the main-menu in-development notice was dismissed. Clear to show it again.")
     public static String dismissedDevNoticeVersion = "";
+
+    @Config.Comment("Minimum vertical clearance margin above 1.0 block under feet before placing a pillar block.")
+    @Config.RangeDouble(min = 0.0D, max = 0.25D)
+    public static double pillarClearanceEpsilon = 0.005D;
+
+    @Config.Comment("Maximum horizontal center offset allowed before jumping to pillar up.")
+    @Config.RangeDouble(min = 0.05D, max = 0.45D)
+    public static double pillarCenterTolerance = 0.24D;
+
+    @Config.Comment("Maximum angular aim error in degrees allowed when placing a construction block.")
+    @Config.RangeDouble(min = 5.0D, max = 60.0D)
+    public static double constructionAimToleranceDeg = 25.0D;
+
+    @Config.Comment("Cooldown in ticks after successfully placing a construction block.")
+    @Config.RangeInt(min = 1, max = 20)
+    public static int constructionPlaceCooldownTicks = 2;
+
+    @Config.Comment("Maximum consecutive failed placement attempts on a cell before blocking it and replanning.")
+    @Config.RangeInt(min = 2, max = 30)
+    public static int constructionMaxRetries = 6;
+
+    @Config.Comment("Minimum scaffold block reserve logistics tries to maintain when scaffolding is enabled.")
+    @Config.RangeInt(min = 4, max = 128)
+    public static int scaffoldMinReserve = 16;
+
+    @Config.Comment("Target scaffold block count pulled during logistics restock.")
+    @Config.RangeInt(min = 8, max = 256)
+    public static int scaffoldRestockTarget = 48;
+
+    @Config.Comment("Horizontal radius in blocks claimed around an active builder so other automata yield space.")
+    @Config.RangeDouble(min = 1.0D, max = 6.0D)
+    public static double constructionClaimRadius = 2.6D;
+
+    @Config.Comment("Duration in ticks of an active construction space claim before expiring.")
+    @Config.RangeInt(min = 5, max = 100)
+    public static int constructionClaimTtlTicks = 20;
+
+    @Config.Comment("Horizontal edge distance in blocks from the standing support edge at which bridge sneaking begins.")
+    @Config.RangeDouble(min = 0.05D, max = 0.65D)
+    public static double bridgeEdgeSneakMargin = 0.42D;
+
+    @Config.Comment("Number of bridge blocks placed in solo travel before reclaiming older blocks behind.")
+    @Config.RangeInt(min = 2, max = 16)
+    public static int scaffoldReclaimBatchSize = 3;
+
+    @Config.Comment("Maximum vertical drop below the bridge surface for dropped scaffold items to still be reclaimed.")
+    @Config.RangeDouble(min = 0.25D, max = 3.0D)
+    public static double scaffoldReclaimMaxItemDrop = 1.25D;
+
+    @Config.Comment("Enable automatic context-aware scaffold reclamation (solo bridges and tree pillars).")
+    public static boolean enableScaffoldReclaim = true;
+
+    @Config.Comment("Score margin another squadmate must beat the current builder by before taking over.")
+    @Config.RangeDouble(min = 1.0D, max = 100.0D)
+    public static double builderSwitchMargin = 6.0D;
+
+    @Config.Comment("Ticks before an inactive or stalled builder election expires.")
+    @Config.RangeInt(min = 20, max = 600)
+    public static int builderTimeoutTicks = 100;
+
+    @Config.Comment("Cooldown in ticks between follower replans when no builder is available for a frontier.")
+    @Config.RangeInt(min = 10, max = 200)
+    public static int builderUnavailableReplanCooldownTicks = 40;
+
+    @Config.Comment("Builder election weight per scaffold block in inventory.")
+    @Config.RangeDouble(min = 0.0D, max = 10.0D)
+    public static double builderWeightBlocks = 1.0D;
+
+    @Config.Comment("Builder election bonus when the candidate is idle or following rather than committed to work.")
+    @Config.RangeDouble(min = 0.0D, max = 100.0D)
+    public static double builderWeightAvailability = 15.0D;
+
+    @Config.Comment("Builder election penalty per block of distance to the construction frontier.")
+    @Config.RangeDouble(min = 0.0D, max = 10.0D)
+    public static double builderWeightDistance = 1.2D;
+
+    @Config.Comment("Builder election penalty when the candidate is in combat or low on food/health.")
+    @Config.RangeDouble(min = 0.0D, max = 100.0D)
+    public static double builderWeightCombatPenalty = 30.0D;
+
+    @Config.Comment("TTL in ticks for cached natural route viability verdicts per region pair.")
+    @Config.RangeInt(min = 5, max = 200)
+    public static int routeViabilityCacheTtlTicks = 40;
+
+    @Config.Comment("Interval in ticks to recheck if a natural route became available while building.")
+    @Config.RangeInt(min = 10, max = 200)
+    public static int routeViabilityRecheckTicks = 30;
+
+    @Config.Comment("Horizontal block padding around active squad routes protected from breaking or reclamation.")
+    @Config.RangeInt(min = 0, max = 3)
+    public static int routeCriticalPadding = 1;
+
+    @Config.Comment("Minimum number of nearby followers for preferring stairs or platform pillars over bare pillars.")
+    @Config.RangeInt(min = 1, max = 8)
+    public static int stairMinFollowers = 1;
+
+    @Config.Comment("Vertical block interval between spiral support platforms on a shared pillar.")
+    @Config.RangeInt(min = 1, max = 4)
+    public static int platformPillarInterval = 2;
+
+    @Config.Comment("Maximum lateral offset in blocks from the jump centerline before parkour takeoff.")
+    @Config.RangeDouble(min = 0.08D, max = 0.55D)
+    public static double parkourLateralTolerance = 0.28D;
+
+    @Config.Comment("Maximum failed attempts on the same parkour jump before penalizing it and replanning.")
+    @Config.RangeInt(min = 1, max = 6)
+    public static int parkourMaxAttempts = 2;
+
+    @Config.Comment("Cooldown in ticks after a failed parkour attempt before retrying.")
+    @Config.RangeInt(min = 5, max = 120)
+    public static int parkourRetryCooldownTicks = 25;
+
+    @Config.Comment("Safety margin subtracted from theoretical max parkour jump reach.")
+    @Config.RangeDouble(min = 0.0D, max = 0.6D)
+    public static double parkourSafetyMargin = 0.15D;
+
+    @Config.Comment("Parkour risk score weight for drop height below the jump gap.")
+    @Config.RangeDouble(min = 0.0D, max = 2.0D)
+    public static double riskWeightFallHeight = 0.18D;
+
+    @Config.Comment("Parkour risk score weight when lava or hazards lie beneath the jump or landing.")
+    @Config.RangeDouble(min = 0.0D, max = 2.0D)
+    public static double riskWeightHazard = 0.45D;
+
+    @Config.Comment("Parkour risk score weight when hostile enemies are nearby.")
+    @Config.RangeDouble(min = 0.0D, max = 2.0D)
+    public static double riskWeightEnemies = 0.25D;
+
+    @Config.Comment("Parkour risk score weight based on available scaffold blocks in inventory.")
+    @Config.RangeDouble(min = 0.0D, max = 2.0D)
+    public static double riskWeightInventory = 0.12D;
+
+    @Config.Comment("Parkour risk score weight when running a high-priority or fragile job.")
+    @Config.RangeDouble(min = 0.0D, max = 2.0D)
+    public static double riskWeightJobCritical = 0.20D;
+
+    @Config.Comment("Maximum acceptable parkour risk score before preferring safe terrain modification.")
+    @Config.RangeDouble(min = 0.1D, max = 2.0D)
+    public static double parkourRiskThreshold = 0.65D;
+
+    @Config.Comment("Minimum forward headway distance in blocks kept behind an allied bot moving along the same lane.")
+    @Config.RangeDouble(min = 0.5D, max = 4.0D)
+    public static double allyHeadwayDistance = 1.45D;
+
+    @Config.Comment("Personal space radius in blocks below which overlapping allied bots actively back off along safe ground.")
+    @Config.RangeDouble(min = 0.4D, max = 2.5D)
+    public static double allyPersonalSpaceRadius = 0.85D;
+
+    @Config.Comment("Clearance distance in blocks followers maintain behind an active squad builder.")
+    @Config.RangeDouble(min = 1.2D, max = 6.0D)
+    public static double builderFollowDistance = 2.5D;
+
+    @Config.Comment("Horizontal spread radius in blocks used to assign distinct standing slots around shared destinations.")
+    @Config.RangeDouble(min = 0.0D, max = 5.0D)
+    public static double goalSlotSpreadRadius = 1.8D;
+
+    @Config.Comment("Maximum vertical drop in blocks when projecting an airborne escort target onto solid ground.")
+    @Config.RangeInt(min = 4, max = 64)
+    public static int escortGroundProjectionMaxDrop = 32;
+
+    @Config.Comment("Minimum A* cost floor for any scaffold placement so bots prefer natural detours over unnecessary building.")
+    @Config.RangeDouble(min = 2.5D, max = 40.0D)
+    public static double minScaffoldCost = 6.5D;
+
+    @Config.Comment("Maximum ticks a bot yields for spacing before requesting a detour repath.")
+    @Config.RangeInt(min = 5, max = 120)
+    public static int maxSpacingYieldTicks = 16;
+
+    @Config.Comment("Pure Pursuit lookahead distance in blocks along the active ground path for smooth human-like steering.")
+    @Config.RangeDouble(min = 0.8D, max = 3.5D)
+    public static double groundLookaheadDistance = 1.65D;
+
+    @Config.Comment("Maximum yaw error in degrees on an exposed ledge before braking briefly to turn.")
+    @Config.RangeDouble(min = 20.0D, max = 90.0D)
+    public static double exposedLedgeTurnBrakeDeg = 55.0D;
+
+    @Config.Comment("Maximum vertical Y difference in blocks for squadmates to trigger headway spacing or lateral yield.")
+    @Config.RangeDouble(min = 0.4D, max = 2.5D)
+    public static double spacingVerticalBand = 0.85D;
+
+    @Config.Comment("Weight of the tangential sidestep vector relative to the forward path vector when smoothly passing a squadmate.")
+    @Config.RangeDouble(min = 0.2D, max = 2.0D)
+    public static double spacingTangentWeight = 0.85D;
+
+    @Config.Comment("Minimum horizontal side length in blocks required per sub-sector when partitioning a shared work zone across squadmates.")
+    @Config.RangeInt(min = 2, max = 32)
+    public static int squadSectorMinSpan = 4;
+
+    @Config.Comment("Sticky lease duration in ticks for squad sector membership in SquadBlackboard.")
+    @Config.RangeInt(min = 20, max = 600)
+    public static int squadSectorLeaseTicks = 120;
+
+    @Config.Comment("Distance advantage in blocks required for a closer bot to take over an idle block reservation.")
+    @Config.RangeDouble(min = 1.0D, max = 12.0D)
+    public static double reservationTakeoverAdvantageBlocks = 3.5D;
+
+    @Config.Comment("Minimum holder distance in blocks above which an in-reach bot with clear line of sight can immediately take over an idle reservation.")
+    @Config.RangeDouble(min = 2.0D, max = 24.0D)
+    public static double reservationTakeoverFarHolderDistBlocks = 5.0D;
+
+    @Config.Comment("Reservation TTL in ticks while a bot is walking toward a target block.")
+    @Config.RangeInt(min = 15, max = 200)
+    public static int approachReservationTtlTicks = 50;
+
+    @Config.Comment("Reservation TTL in ticks while a bot is actively breaking a target block.")
+    @Config.RangeInt(min = 20, max = 300)
+    public static int activeBreakReservationTtlTicks = 80;
+
+    @Config.Comment("Minimum ticks between redundant self-reservation refreshes when the bot has barely moved.")
+    @Config.RangeInt(min = 1, max = 40)
+    public static int reservationRefreshIntervalTicks = 8;
+
+    @Config.Comment("Upward delta-Y squared weight when scoring excavation candidates above the bot.")
+    @Config.RangeDouble(min = 1.0D, max = 20.0D)
+    public static double excavationUpwardCostWeight = 4.5D;
+
+    @Config.Comment("Downward delta-Y squared weight when scoring excavation candidates below the bot.")
+    @Config.RangeDouble(min = 0.5D, max = 10.0D)
+    public static double excavationDownwardCostWeight = 1.5D;
+
+    @Config.Comment("Score penalty applied to blocks directly supporting an allied automaton's feet.")
+    @Config.RangeDouble(min = 50.0D, max = 2000.0D)
+    public static double allyUnderFeetPenalty = 450.0D;
+
+    @Config.Comment("Distance in blocks beyond which a Guard bot commits to catching up to its owner or fallback anchor.")
+    @Config.RangeDouble(min = 4.0D, max = 48.0D)
+    public static double guardOwnerCommitDistBlocks = 12.0D;
+
+    @Config.Comment("Maximum ticks a stair builder waits while allies clear the step block before aborting.")
+    @Config.RangeInt(min = 6, max = 80)
+    public static int stairEntityWaitTicks = 28;
+
+    @Config.Comment("Lookahead steps used by PathStitcher to rejoin an active path around a newly blocked horizon cell.")
+    @Config.RangeInt(min = 4, max = 14)
+    public static int pathStitchLookaheadSteps = 6;
+
+    @Config.Comment("Fallback ore IDs (modid:block or modid:block@meta) for modded ores not detected automatically via OreDictionary. If you need to add an ore here, please report it so generic detection can be improved.")
+    public static String[] extraModdedOres = {};
 
     private static volatile String[] cachedBlacklistArray;
     private static volatile Set<ResourceLocation> cachedBlacklistIds = new HashSet<>();
@@ -214,6 +507,7 @@ public final class AutomataConfig {
             cachedBlacklistArray = null;
             CACHED_BLOCK_BLACKLIST.clear();
             com.x4yi.automata.compat.SrpCompat.syncConfig();
+            com.x4yi.automata.ai.jobs.ModdedOreCatalog.clearCache();
             com.x4yi.automata.navigation.PathfindingExecutor.refreshPoolIfNeeded();
         }
     }

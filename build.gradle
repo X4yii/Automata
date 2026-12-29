@@ -76,7 +76,7 @@ dependencies {
     implementation cleanroom.userdev(cleanroom_version) {
         accessTransformers.from(accessTransformerNames.collect { "src/main/resources/META-INF/$it" })
     }
-    implementation deobf('maven.modrinth:x4ui:r1.0b7')
+    implementation deobf('maven.modrinth:x4ui:r1.0b8')
     implementation deobf('curse.maven:hwyla-253449:2568751')
     runtimeOnly 'curse.maven:u-team-core-273744:2873111'
     runtimeOnly 'curse.maven:useful-backpacks-274338:3104697'

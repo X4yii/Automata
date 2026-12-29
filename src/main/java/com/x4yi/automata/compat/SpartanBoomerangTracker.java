@@ -31,6 +31,15 @@ final class SpartanBoomerangTracker {
         }
     }
 
+    static void removeBot(UUID botUuid) {
+        if (botUuid == null) {
+            return;
+        }
+        synchronized (TRACKED_BOOMERANGS) {
+            TRACKED_BOOMERANGS.remove(botUuid);
+        }
+    }
+
     static void recordThrownBoomerang(Entity projectile, EntityAutomaton owner) {
         long now = owner.world != null ? owner.world.getTotalWorldTime() : 0L;
         synchronized (TRACKED_BOOMERANGS) {

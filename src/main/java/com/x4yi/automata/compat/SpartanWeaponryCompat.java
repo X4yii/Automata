@@ -66,14 +66,23 @@ public final class SpartanWeaponryCompat {
 
     public static final String NBT_OWNER_BOT_UUID = "AutomataOwnerBot";
 
+    private static volatile Boolean cachedLoaded;
+
     private SpartanWeaponryCompat() {}
 
     public static boolean isLoaded() {
-        try {
-            return Loader.isModLoaded(MOD_ID);
-        } catch (Throwable ignored) {
-            return false;
+        Boolean cached = cachedLoaded;
+        if (cached != null) {
+            return cached;
         }
+        boolean loaded;
+        try {
+            loaded = Loader.isModLoaded(MOD_ID);
+        } catch (Throwable ignored) {
+            loaded = false;
+        }
+        cachedLoaded = loaded;
+        return loaded;
     }
 
     private static void ensureReflection() {
@@ -378,6 +387,12 @@ public final class SpartanWeaponryCompat {
     public static void clearCaches() {
         PROPERTY_CACHE.clear();
         SpartanBoomerangTracker.clearAll();
+    }
+
+    public static void onEntityRemoved(EntityAutomaton bot) {
+        if (bot != null) {
+            SpartanBoomerangTracker.removeBot(bot.getUniqueID());
+        }
     }
 
     public static double getWeaponPropertyMagnitude(ItemStack stack, String propertyTypeSubstring) {
