@@ -139,11 +139,12 @@ public class AutomatonInventory {
             return;
         }
         List<ItemStack> remaining = new ArrayList<>();
+        IItemHandlerModifiable combined = getCombinedInventory();
         for (ItemStack stack : preservedOverflowItems) {
             if (stack.isEmpty()) {
                 continue;
             }
-            ItemStack rem = ItemHandlerHelper.insertItemStacked(mainInventory, stack.copy(), false);
+            ItemStack rem = ItemHandlerHelper.insertItemStacked(combined, stack.copy(), false);
             if (!rem.isEmpty()) {
                 remaining.add(rem);
             }
@@ -268,7 +269,7 @@ public class AutomatonInventory {
     public ItemStack consumeOneFood() {
         IItemHandlerModifiable combined = getCombinedInventory();
         int bestSlot = -1;
-        float bestScore = Float.NEGATIVE_INFINITY;
+        float bestScore = 0.0F;
         for (int i = 0; i < combined.getSlots(); i++) {
             ItemStack stack = combined.getStackInSlot(i);
             if (stack.isEmpty() || !(stack.getItem() instanceof ItemFood)) {

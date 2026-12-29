@@ -57,6 +57,10 @@ public class CommandAutomata extends CommandBase {
             executeDiag(sender, args[1]);
             return;
         }
+        if (args.length >= 1 && "list".equalsIgnoreCase(args[0])) {
+            executeList(sender, args);
+            return;
+        }
         if (args.length >= 1 && "bench".equalsIgnoreCase(args[0])) {
             executeBench(server, sender, args);
             return;
@@ -77,6 +81,53 @@ public class CommandAutomata extends CommandBase {
         }
         world.spawnEntity(bot);
         sender.sendMessage(new TextComponentTranslation("commands.automata.spawn.success", bot.getEntityId()));
+    }
+
+    private void executeList(ICommandSender sender, String[] args) {
+        World world = sender.getEntityWorld();
+        com.x4yi.automata.world.AutomatonRegistryData registry =
+                com.x4yi.automata.world.AutomatonRegistryData.get(world);
+        if (registry == null) {
+            sender.sendMessage(new TextComponentTranslation("commands.automata.list.empty"));
+            return;
+        }
+        boolean includeAll = args.length >= 2 && "all".equalsIgnoreCase(args[1]);
+        java.util.UUID ownerUuid = sender instanceof EntityPlayer player ? player.getUniqueID() : null;
+        if (ownerUuid == null) {
+            includeAll = true;
+        }
+        List<com.x4yi.automata.world.AutomatonRegistryRecord> records =
+                registry.getRecordsForOwner(ownerUuid, includeAll);
+        if (records.isEmpty()) {
+            sender.sendMessage(new TextComponentTranslation("commands.automata.list.empty"));
+            return;
+        }
+        sender.sendMessage(new TextComponentTranslation("commands.automata.list.header", records.size()));
+        for (com.x4yi.automata.world.AutomatonRegistryRecord record : records) {
+            String label = record.getName().isEmpty()
+                    ? record.getBotUuid().toString().substring(0, 8)
+                    : record.getName() + " (" + record.getBotUuid().toString().substring(0, 8) + ")";
+            String stateLabel = record.isDowned()
+                    && record.getState() == com.x4yi.automata.world.AutomatonRegistryRecord.LifecycleState.UNLOADED
+                    ? "UNLOADED/DOWNED"
+                    : record.getState().name();
+            StringBuilder line = new StringBuilder();
+            line.append("  ")
+                    .append(label)
+                    .append(" [").append(stateLabel).append("]")
+                    .append(" dim=").append(record.getDimension())
+                    .append(" pos=")
+                    .append(net.minecraft.util.math.MathHelper.floor(record.getX())).append(',')
+                    .append(net.minecraft.util.math.MathHelper.floor(record.getY())).append(',')
+                    .append(net.minecraft.util.math.MathHelper.floor(record.getZ()));
+            if (!record.getLastEventReason().isEmpty()) {
+                line.append(" event=").append(record.getLastEventReason());
+                if (!record.getLastEventCaller().isEmpty()) {
+                    line.append(" (").append(record.getLastEventCaller()).append(')');
+                }
+            }
+            sender.sendMessage(new TextComponentString(line.toString()));
+        }
     }
 
     private void executeDiag(ICommandSender sender, String targetArg) throws CommandException {
@@ -186,7 +237,10 @@ public class CommandAutomata extends CommandBase {
             String[] args,
             @Nullable BlockPos targetPos) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "spawn", "reload", "bench", "diag", "integration-report");
+            return getListOfStringsMatchingLastWord(args, "spawn", "list", "reload", "bench", "diag", "integration-report");
+        }
+        if (args.length == 2 && "list".equalsIgnoreCase(args[0])) {
+            return getListOfStringsMatchingLastWord(args, "all");
         }
         if (args.length == 2 && "bench".equalsIgnoreCase(args[0])) {
             return getListOfStringsMatchingLastWord(args, "start", "stop", "status", "5", "10", "30", "60");

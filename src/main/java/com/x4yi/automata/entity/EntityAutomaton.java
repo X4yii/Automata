@@ -111,6 +111,8 @@ public class EntityAutomaton extends EntityCreature {
     private final AutomatonEatingController eatingController = new AutomatonEatingController();
 
     private boolean forceTerminating;
+    private boolean terminated;
+    private boolean readingNbt;
     private int hungerTickCounter;
     private int ticksSinceLastAttack = 20;
     private int reviveGraceUntilTick = -1;
@@ -119,6 +121,7 @@ public class EntityAutomaton extends EntityCreature {
 
     public EntityAutomaton(World worldIn) {
         super(worldIn);
+        enablePersistence();
         updatePoseHitbox(false);
         setCanPickUpLoot(true);
         this.moveHelper = new EntityMoveHelper(this) {
@@ -493,6 +496,7 @@ public class EntityAutomaton extends EntityCreature {
     @Nullable
     @Override
     public IEntityLivingData onInitialSpawn(DifficultyInstance difficulty, @Nullable IEntityLivingData livingdata) {
+        enablePersistence();
         dataManager.set(SLIM_MODEL, rand.nextBoolean());
         return super.onInitialSpawn(difficulty, livingdata);
     }
@@ -500,6 +504,16 @@ public class EntityAutomaton extends EntityCreature {
     @Override
     protected boolean canDespawn() {
         return false;
+    }
+
+    @Override
+    public boolean isNoDespawnRequired() {
+        return true;
+    }
+
+    @Override
+    protected void despawnEntity() {
+        this.idleTime = 0;
     }
 
     @Override
@@ -514,6 +528,13 @@ public class EntityAutomaton extends EntityCreature {
 
     public void setOwnerUuid(@Nullable UUID ownerUuid) {
         dataManager.set(OWNER_UUID, Optional.fromNullable(ownerUuid));
+        if (!readingNbt && addedToChunk && world != null && !world.isRemote) {
+            com.x4yi.automata.world.AutomatonRegistryData registry =
+                    com.x4yi.automata.world.AutomatonRegistryData.get(world);
+            if (registry != null) {
+                registry.recordActive(this);
+            }
+        }
     }
 
     public boolean isOwnedBy(EntityPlayer player) {
@@ -556,6 +577,13 @@ public class EntityAutomaton extends EntityCreature {
         String normalized = normalizeAutomatonName(rawName);
         setCustomNameTag(normalized);
         setAlwaysRenderNameTag(!normalized.isEmpty());
+        if (!readingNbt && addedToChunk && world != null && !world.isRemote) {
+            com.x4yi.automata.world.AutomatonRegistryData registry =
+                    com.x4yi.automata.world.AutomatonRegistryData.get(world);
+            if (registry != null) {
+                registry.recordActive(this);
+            }
+        }
     }
 
     public boolean isSlimModel() {
@@ -812,6 +840,16 @@ public class EntityAutomaton extends EntityCreature {
         super.onLivingUpdate();
 
         if (!world.isRemote) {
+            if (!addedToChunk && !isDead) {
+                com.x4yi.automata.world.AutomatonLifecycleGuard.ensureAddedToChunk(this);
+            }
+            if (ticksExisted % 20 == 0) {
+                com.x4yi.automata.world.AutomatonRegistryData registry =
+                        com.x4yi.automata.world.AutomatonRegistryData.get(world);
+                if (registry != null) {
+                    registry.recordActive(this);
+                }
+            }
             if (ticksSinceLastAttack < 200) {
                 ticksSinceLastAttack++;
             }
@@ -901,7 +939,7 @@ public class EntityAutomaton extends EntityCreature {
                 && other.isEntityAlive()
                 && !isDowned()
                 && !other.isDowned()
-                && isAlliedWith(other)) {
+                && (isAlliedWith(other) || isEitherInActiveParkour(other) || isEitherClaimingBuildSpace(other))) {
             return;
         }
         super.collideWithEntity(entityIn);
@@ -914,10 +952,29 @@ public class EntityAutomaton extends EntityCreature {
                 && other.isEntityAlive()
                 && !isDowned()
                 && !other.isDowned()
-                && isAlliedWith(other)) {
+                && (isAlliedWith(other) || isEitherInActiveParkour(other) || isEitherClaimingBuildSpace(other))) {
             return;
         }
         super.applyEntityCollision(entityIn);
+    }
+
+    private boolean isEitherClaimingBuildSpace(EntityAutomaton other) {
+        if (world == null || world.isRemote) {
+            return false;
+        }
+        long now = world.getTotalWorldTime();
+        return com.x4yi.automata.movement.construction.BuildYieldService.isBuilderClaiming(this, now)
+                || com.x4yi.automata.movement.construction.BuildYieldService.isBuilderClaiming(other, now);
+    }
+
+    private boolean isEitherInActiveParkour(EntityAutomaton other) {
+        if (world == null || world.isRemote) {
+            return false;
+        }
+        int dim = world.provider.getDimension();
+        long now = world.getTotalWorldTime();
+        return com.x4yi.automata.coordination.ParkourSlotCoordinator.isBotInActiveParkour(dim, getEntityId(), now)
+                || com.x4yi.automata.coordination.ParkourSlotCoordinator.isBotInActiveParkour(dim, other.getEntityId(), now);
     }
 
     private void tickHungerAndHealing() {
@@ -990,10 +1047,11 @@ public class EntityAutomaton extends EntityCreature {
 
         if (isDowned()) {
             if (held.getItem() instanceof ItemFood food) {
+                int healAmount = food.getHealAmount(held);
                 if (!player.capabilities.isCreativeMode) {
                     held.shrink(1);
                 }
-                setHunger(getHunger() + food.getHealAmount(held));
+                setHunger(getHunger() + healAmount);
                 revive(0.5F);
                 return true;
             }
@@ -1010,12 +1068,13 @@ public class EntityAutomaton extends EntityCreature {
                 player.sendStatusMessage(new TextComponentTranslation("message.automata.limit_reached", limit), true);
                 return false;
             }
+            int healAmount = food.getHealAmount(held);
             if (!player.capabilities.isCreativeMode) {
                 held.shrink(1);
             }
             setOwnerUuid(player.getUniqueID());
-            setHunger(getHunger() + food.getHealAmount(held));
-            heal(food.getHealAmount(held));
+            setHunger(getHunger() + healAmount);
+            heal(healAmount);
             world.setEntityState(this, (byte) 7);
             return true;
         }
@@ -1068,6 +1127,11 @@ public class EntityAutomaton extends EntityCreature {
         if (isDowned() || (!forceTerminating && ticksExisted < reviveGraceUntilTick)) {
             return false;
         }
+        amount = com.x4yi.automata.world.AutomatonLifecycleGuard.sanitizeDamageAmount(
+                amount, getHealth(), getMaxHealth(), source, forceTerminating);
+        if (amount <= 0.0F) {
+            return false;
+        }
         if (!world.isRemote
                 && world instanceof WorldServer ws
                 && com.x4yi.automata.compat.SrpCompat.isSrpLoaded()
@@ -1082,10 +1146,6 @@ public class EntityAutomaton extends EntityCreature {
             if (amount <= 0.0F) {
                 return false;
             }
-        }
-        if (!world.isRemote && getHealth() - amount <= 0.0F) {
-            enterDownedState();
-            return true;
         }
         return super.attackEntityFrom(source, amount);
     }
@@ -1102,6 +1162,8 @@ public class EntityAutomaton extends EntityCreature {
 
     public void enterDownedState() {
         dataManager.set(DOWNED, true);
+        deathTime = 0;
+        dead = false;
         updatePoseHitbox(true);
         clearNeededTool();
         setHealth(1.0F);
@@ -1119,30 +1181,18 @@ public class EntityAutomaton extends EntityCreature {
         chunkLoader.releaseAll();
         if (!world.isRemote) {
             brain.getContext().getBlackboard().purgeBot(getEntityId());
+            com.x4yi.automata.world.AutomatonRegistryData registry =
+                    com.x4yi.automata.world.AutomatonRegistryData.get(world);
+            if (registry != null) {
+                registry.recordActive(this);
+            }
         }
         com.x4yi.automata.compat.SrpCompat.enforceTickImmunity(this);
         clearHostileAggroOnSelf();
     }
 
     private void clearHostileAggroOnSelf() {
-        if (world.isRemote) {
-            return;
-        }
-        List<net.minecraft.entity.EntityLiving> attackers = world.getEntitiesWithinAABB(
-                net.minecraft.entity.EntityLiving.class,
-                getEntityBoundingBox().grow(32.0D));
-        for (net.minecraft.entity.EntityLiving mob : attackers) {
-            if (mob == this || mob instanceof EntityAutomaton) {
-                continue;
-            }
-            if (mob.getAttackTarget() == this) {
-                mob.setAttackTarget(null);
-                mob.getNavigator().clearPath();
-            }
-            if (mob.getRevengeTarget() == this) {
-                mob.setRevengeTarget(null);
-            }
-        }
+        AutomatonItemPickup.clearHostileAggroOnSelf(this);
     }
 
     public void revive(float healthFraction) {
@@ -1150,6 +1200,8 @@ public class EntityAutomaton extends EntityCreature {
             return;
         }
         dataManager.set(DOWNED, false);
+        deathTime = 0;
+        dead = false;
         if (!world.isRemote
                 && com.x4yi.automata.compat.AquaAcrobaticsCompat.isLoaded()
                 && !canStandUpFromSwim()) {
@@ -1162,11 +1214,17 @@ public class EntityAutomaton extends EntityCreature {
         hurtResistantTime = 40;
         if (!world.isRemote) {
             brain.getContext().getBlackboard().clearDowned(getEntityId());
+            com.x4yi.automata.world.AutomatonRegistryData registry =
+                    com.x4yi.automata.world.AutomatonRegistryData.get(world);
+            if (registry != null) {
+                registry.recordActive(this);
+            }
         }
     }
 
     public void forceTerminate(DamageSource source) {
         forceTerminating = true;
+        terminated = true;
         try {
             dataManager.set(DOWNED, false);
             attackEntityFrom(source, Float.MAX_VALUE);
@@ -1180,8 +1238,21 @@ public class EntityAutomaton extends EntityCreature {
     }
 
     @Override
+    protected void onDeathUpdate() {
+        if (!forceTerminating && !terminated) {
+            deathTime = 0;
+            dead = false;
+            if (!world.isRemote) {
+                enterDownedState();
+            }
+            return;
+        }
+        super.onDeathUpdate();
+    }
+
+    @Override
     public void onDeath(DamageSource cause) {
-        if (!forceTerminating) {
+        if (!forceTerminating && !terminated) {
             if (!world.isRemote) {
                 enterDownedState();
             }
@@ -1210,48 +1281,7 @@ public class EntityAutomaton extends EntityCreature {
             return;
         }
         inventoryDropped = true;
-        if (isEating()) {
-            cancelEating();
-        }
-        for (EntityEquipmentSlot slot : EntityEquipmentSlot.values()) {
-            ItemStack equipped = getItemStackFromSlot(slot);
-            if (!equipped.isEmpty()) {
-                entityDropItem(equipped.copy(), 0.0F);
-                setItemStackToSlot(slot, ItemStack.EMPTY);
-            }
-        }
-        IItemHandlerModifiable main = inventory.getMainInventory();
-        for (int i = 0; i < main.getSlots(); i++) {
-            ItemStack stack = main.getStackInSlot(i);
-            if (!stack.isEmpty()) {
-                entityDropItem(stack, 0.0F);
-                main.setStackInSlot(i, ItemStack.EMPTY);
-            }
-        }
-        ItemStack backpack = inventory.getEquippedBackpack();
-        if (!backpack.isEmpty()) {
-            entityDropItem(backpack, 0.0F);
-            inventory.getBackpackSlot().setStackInSlot(0, ItemStack.EMPTY);
-        }
-        IItemHandlerModifiable baubles = inventory.getBaublesInventory();
-        for (int i = 0; i < baubles.getSlots(); i++) {
-            ItemStack stack = baubles.getStackInSlot(i);
-            if (!stack.isEmpty()) {
-                ItemStack copy = stack.copy();
-                inventory.setBaubleSlotSilent(i, ItemStack.EMPTY);
-                entityDropItem(copy, 0.0F);
-            }
-        }
-        for (ItemStack unloadedBauble : inventory.drainUnloadedBaublesForDrop()) {
-            if (!unloadedBauble.isEmpty()) {
-                entityDropItem(unloadedBauble, 0.0F);
-            }
-        }
-        for (ItemStack overflow : inventory.drainPreservedOverflowItems()) {
-            if (!overflow.isEmpty()) {
-                entityDropItem(overflow, 0.0F);
-            }
-        }
+        AutomatonItemPickup.dropAllInventoryContents(this);
     }
 
     @Override
@@ -1259,6 +1289,9 @@ public class EntityAutomaton extends EntityCreature {
     public net.minecraft.entity.Entity changeDimension(
             int dimensionIn,
             net.minecraftforge.common.util.ITeleporter teleporter) {
+        if (world == null || world.isRemote) {
+            return super.changeDimension(dimensionIn, teleporter);
+        }
         changingDimension = true;
         try {
             cancelEating();
@@ -1271,13 +1304,18 @@ public class EntityAutomaton extends EntityCreature {
 
     @Override
     public void setDead() {
-        if (!world.isRemote
-                && !isDead
-                && !changingDimension
-                && !forceTerminating
-                && !inventoryDropped
-                && com.x4yi.automata.compat.SrpCompat.isSrpConversionRemoval(this)) {
-            dropInventoryContents();
+        if (world != null && !world.isRemote && !isDead) {
+            com.x4yi.automata.world.AutomatonLifecycleGuard.RemovalReason reason =
+                    com.x4yi.automata.world.AutomatonLifecycleGuard.classifyServerSetDead(
+                            this, forceTerminating || terminated, changingDimension);
+            if (!com.x4yi.automata.world.AutomatonLifecycleGuard.handleServerSetDead(this, reason)) {
+                return;
+            }
+            if ((reason == com.x4yi.automata.world.AutomatonLifecycleGuard.RemovalReason.SRP_CONVERSION
+                            || reason == com.x4yi.automata.world.AutomatonLifecycleGuard.RemovalReason.EXTERNAL_UNAUTHORIZED)
+                    && !inventoryDropped) {
+                dropInventoryContents();
+            }
         }
         cleanupServerState();
         super.setDead();
@@ -1285,6 +1323,16 @@ public class EntityAutomaton extends EntityCreature {
 
     @Override
     public void onRemovedFromWorld() {
+        if (world != null && !world.isRemote) {
+            if (!isDead && !changingDimension) {
+                com.x4yi.automata.world.AutomatonRegistryData registry =
+                        com.x4yi.automata.world.AutomatonRegistryData.get(world);
+                if (registry != null) {
+                    registry.recordUnloaded(this);
+                }
+            }
+            com.x4yi.automata.world.AutomatonLifecycleGuard.onBotRemovedFromWorld(this);
+        }
         cleanupServerState();
         super.onRemovedFromWorld();
     }
@@ -1295,10 +1343,16 @@ public class EntityAutomaton extends EntityCreature {
         setFlightActive(false);
         setHoverFlightActive(false);
         com.x4yi.automata.compat.flight.FlightProviderRegistry.onEntityRemoved(this);
-        if (!world.isRemote) {
+        if (world != null && !world.isRemote) {
             brain.getContext().cancelPendingPath();
             brain.getContext().resetMining();
-            brain.getContext().getBlackboard().purgeBot(getEntityId());
+            com.x4yi.automata.coordination.SquadBlackboard cachedBoard = brain.getContext().getCachedBlackboard();
+            if (cachedBoard != null) {
+                cachedBoard.purgeBot(getEntityId());
+            }
+            com.x4yi.automata.coordination.ParkourSlotCoordinator.release(
+                    world.provider.getDimension(), getEntityId());
+            com.x4yi.automata.compat.SpartanWeaponryCompat.onEntityRemoved(this);
             chunkLoader.releaseAll();
         }
     }
@@ -1340,33 +1394,39 @@ public class EntityAutomaton extends EntityCreature {
 
     @Override
     public void readEntityFromNBT(NBTTagCompound compound) {
-        super.readEntityFromNBT(compound);
-        if (compound.hasUniqueId("OwnerUUID")) {
-            setOwnerUuid(compound.getUniqueId("OwnerUUID"));
-        } else {
-            setOwnerUuid(null);
+        readingNbt = true;
+        try {
+            super.readEntityFromNBT(compound);
+            enablePersistence();
+            if (compound.hasUniqueId("OwnerUUID")) {
+                setOwnerUuid(compound.getUniqueId("OwnerUUID"));
+            } else {
+                setOwnerUuid(null);
+            }
+            dataManager.set(DOWNED, compound.getBoolean("Downed"));
+            updatePoseHitbox(isDowned());
+            setSkinName(compound.getString("SkinName"));
+            if (compound.hasKey("SlimModel")) {
+                setSlimModel(compound.getBoolean("SlimModel"));
+            }
+            if (compound.hasKey("Hunger")) {
+                setHunger(compound.getFloat("Hunger"));
+            }
+            if (compound.hasKey("Saturation")) {
+                setSaturation(compound.getFloat("Saturation"));
+            }
+            if (compound.hasKey("AutomatonInv")) {
+                inventory.deserializeNBT(compound.getCompoundTag("AutomatonInv"));
+            }
+            if (compound.hasKey("TaskConfig")) {
+                taskConfig.deserializeNBT(compound.getCompoundTag("TaskConfig"));
+            }
+            flightController.readFromNBT(compound);
+            eatingController.readFromNBT(compound);
+            getEntityAttribute(SharedMonsterAttributes.MOVEMENT_SPEED).setBaseValue(0.10D);
+        } finally {
+            readingNbt = false;
         }
-        dataManager.set(DOWNED, compound.getBoolean("Downed"));
-        updatePoseHitbox(isDowned());
-        setSkinName(compound.getString("SkinName"));
-        if (compound.hasKey("SlimModel")) {
-            setSlimModel(compound.getBoolean("SlimModel"));
-        }
-        if (compound.hasKey("Hunger")) {
-            setHunger(compound.getFloat("Hunger"));
-        }
-        if (compound.hasKey("Saturation")) {
-            setSaturation(compound.getFloat("Saturation"));
-        }
-        if (compound.hasKey("AutomatonInv")) {
-            inventory.deserializeNBT(compound.getCompoundTag("AutomatonInv"));
-        }
-        if (compound.hasKey("TaskConfig")) {
-            taskConfig.deserializeNBT(compound.getCompoundTag("TaskConfig"));
-        }
-        flightController.readFromNBT(compound);
-        eatingController.readFromNBT(compound);
-        getEntityAttribute(SharedMonsterAttributes.MOVEMENT_SPEED).setBaseValue(0.10D);
     }
 
     @Override
@@ -1431,58 +1491,11 @@ public class EntityAutomaton extends EntityCreature {
     }
 
     private void pickupNearbyItems() {
-        List<EntityItem> nearbyItems = world.getEntitiesWithinAABB(
-                EntityItem.class,
-                getEntityBoundingBox().grow(1.25D, 0.5D, 1.25D));
-        for (EntityItem itemEntity : nearbyItems) {
-            if (!itemEntity.isDead && !itemEntity.cannotPickup()) {
-                tryPickupItem(itemEntity);
-            }
-        }
+        AutomatonItemPickup.pickupNearbyItems(this);
     }
 
     public boolean tryPickupItem(EntityItem itemEntity) {
-        if (itemEntity == null || itemEntity.isDead || world.isRemote || !taskConfig.isCanPickUpLoot()) {
-            return false;
-        }
-        ItemStack stack = itemEntity.getItem();
-        if (stack.isEmpty()
-                || com.x4yi.automata.compat.SpartanWeaponryCompat.isOwnedByOtherBot(this, itemEntity)
-                || !com.x4yi.automata.ai.SquadSupplyService.canBotPickupItem(this, itemEntity)) {
-            return false;
-        }
-        boolean giftForSelf = com.x4yi.automata.ai.SquadSupplyService.isGiftForBot(this, itemEntity);
-        if (com.x4yi.automata.compat.SpartanWeaponryCompat.tryAbsorbPickedBoomerang(this, stack)) {
-            itemEntity.setDead();
-            playSound(SoundEvents.ENTITY_ITEM_PICKUP, 0.2F, ((rand.nextFloat() - rand.nextFloat()) * 0.7F + 1.0F) * 2.0F);
-            return true;
-        }
-        ItemStack simulatedRemainder = ItemHandlerHelper.insertItemStacked(
-                inventory.getCombinedInventory(), stack.copy(), true);
-        if (simulatedRemainder.getCount() >= stack.getCount()) {
-            return false;
-        }
-        if (net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
-                new com.x4yi.automata.api.event.BotPickupEvent(this, itemEntity, stack))) {
-            return false;
-        }
-        int originalCount = stack.getCount();
-        ItemStack remainder = ItemHandlerHelper.insertItemStacked(inventory.getCombinedInventory(), stack.copy(), false);
-        int pickedCount = originalCount - remainder.getCount();
-        if (pickedCount <= 0) {
-            return false;
-        }
-        if (remainder.isEmpty()) {
-            itemEntity.setDead();
-        } else {
-            itemEntity.setItem(remainder);
-        }
-        onItemPickup(itemEntity, pickedCount);
-        if (giftForSelf && com.x4yi.automata.ai.SquadSupplyService.scoreWeapon(stack) > 0.0D) {
-            com.x4yi.automata.ai.EquipmentSelector.equipBestWeapon(this);
-        }
-        playSound(SoundEvents.ENTITY_ITEM_PICKUP, 0.2F, ((rand.nextFloat() - rand.nextFloat()) * 0.7F + 1.0F) * 2.0F);
-        return true;
+        return AutomatonItemPickup.tryPickupItem(this, itemEntity);
     }
 }
 

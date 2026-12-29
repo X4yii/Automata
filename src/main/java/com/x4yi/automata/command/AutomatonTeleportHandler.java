@@ -281,8 +281,23 @@ public final class AutomatonTeleportHandler {
         if (source instanceof EntityAutomaton bot) {
             bot.getBrain().getContext().stopNavigation();
         }
+        source.dismountRidingEntity();
         if (source.world != dest.world) {
-            source.changeDimension(dest.world.provider.getDimension());
+            net.minecraftforge.common.util.ITeleporter directTeleporter = new net.minecraftforge.common.util.ITeleporter() {
+                @Override
+                public void placeEntity(net.minecraft.world.World world, Entity entity, float yaw) {
+                    entity.setLocationAndAngles(dest.posX, dest.posY, dest.posZ, dest.rotationYaw, dest.rotationPitch);
+                    entity.motionX = 0.0D;
+                    entity.motionY = 0.0D;
+                    entity.motionZ = 0.0D;
+                    entity.fallDistance = 0.0F;
+                }
+            };
+            Entity moved = source.changeDimension(dest.world.provider.getDimension(), directTeleporter);
+            if (moved == null) {
+                return;
+            }
+            source = moved;
         }
         if (source instanceof EntityPlayerMP player) {
             player.dismountRidingEntity();
@@ -303,6 +318,11 @@ public final class AutomatonTeleportHandler {
             float pitch) {
         if (target instanceof EntityAutomaton bot) {
             bot.getBrain().getContext().stopNavigation();
+            if (bot.world instanceof WorldServer worldServer) {
+                worldServer.getChunk(
+                        net.minecraft.util.math.MathHelper.floor(x) >> 4,
+                        net.minecraft.util.math.MathHelper.floor(z) >> 4);
+            }
         }
         target.dismountRidingEntity();
         if (target instanceof EntityPlayerMP player) {
