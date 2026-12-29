@@ -38,7 +38,7 @@ import com.x4yi.automata.world.AutomatonChunkLoader;
         modid = AutomataMod.MOD_ID,
         name = AutomataMod.MOD_NAME,
         version = AutomataMod.VERSION,
-        dependencies = "required-after:x4ui@[r1.0b7,);after:waila;after:hwyla;after:jei",
+        dependencies = "required-after:x4ui@[r1.0b8,);after:waila;after:hwyla;after:jei",
         guiFactory = "com.x4yi.automata.client.gui.config.AutomataGuiFactory"
 )
 public class AutomataMod {
@@ -54,6 +54,10 @@ public class AutomataMod {
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
+        if (net.minecraftforge.fml.common.Loader.isModLoaded("tfc")) {
+            throw new net.minecraftforge.fml.common.LoaderException(
+                    "Automata is incompatible with TerraFirmaCraft (tfc): TFC's health/damage scaling, thirst/nutrition, and gravity systems conflict with Automata's core design.");
+        }
         LOGGER.info("Initializing {} v{}", MOD_NAME, VERSION);
         com.x4yi.automata.ai.jobs.ModdedOreCatalog.init(event.getModConfigurationDirectory());
         com.x4yi.automata.config.IntegrationOverrides.init(event.getModConfigurationDirectory());
@@ -101,16 +105,19 @@ public class AutomataMod {
                         player.openGui(AutomataMod.instance, AutomatonGuiHandler.GUI_AUTOMATON, player.world, entityId, 0, 0);
                     }
                 });
+        com.x4yi.automata.item.StaffCommandRpcHandler.register();
         UINetwork.registerActionHandler(
-                "automata:set_staff_mode",
-                ActionGuard.require((player) -> player != null),
+                "automata:set_dev_staff_mode",
+                ActionGuard.opLevel(2),
                 (player, actionId, data) -> {
-                    if (data == null || !data.hasKey("staffMode")) {
+                    if (data == null || !data.hasKey("devMode")) {
                         return;
                     }
                     ItemStack held = player.getHeldItemMainhand();
-                    if (!held.isEmpty() && held.getItem() instanceof ItemAutomaStaff) {
-                        ItemAutomaStaff.setActiveMode(held, com.x4yi.automata.item.AutomaStaffMode.fromName(data.getString("staffMode")));
+                    if (!held.isEmpty() && held.getItem() instanceof com.x4yi.automata.item.ItemAutomaDevStaff) {
+                        com.x4yi.automata.item.ItemAutomaDevStaff.setActiveMode(
+                                held,
+                                com.x4yi.automata.item.DevStaffMode.fromName(data.getString("devMode")));
                     }
                 });
         UINetwork.registerActionHandler(
@@ -139,7 +146,7 @@ public class AutomataMod {
                                 bot,
                                 data.getBoolean("ctrl"),
                                 data.getBoolean("sneak"),
-                                com.x4yi.automata.item.AutomaStaffMode.fromName(data.getString("staffMode")));
+                                ItemAutomaStaff.getActiveMode(held));
                     }
                 });
         UINetwork.registerActionHandler(
@@ -154,14 +161,18 @@ public class AutomataMod {
                         return;
                     }
                     BlockPos pos = BlockPos.fromLong(data.getLong("pos"));
+                    net.minecraft.util.EnumFacing face = data.hasKey("face")
+                            ? net.minecraft.util.EnumFacing.byIndex(data.getInteger("face"))
+                            : null;
                     if (player.getDistanceSqToCenter(pos) <= 121.0D) {
                         ItemAutomaStaff.handleRemoteLeftClickBlock(
                                 player,
                                 held,
                                 worldServer,
                                 pos,
+                                face,
                                 data.getBoolean("sneak"),
-                                com.x4yi.automata.item.AutomaStaffMode.fromName(data.getString("staffMode")));
+                                ItemAutomaStaff.getActiveMode(held));
                     }
                 });
         UINetwork.registerActionHandler(
@@ -220,7 +231,7 @@ public class AutomataMod {
                                 player,
                                 held,
                                 living,
-                                com.x4yi.automata.item.DevStaffMode.fromName(data.getString("devMode")));
+                                com.x4yi.automata.item.ItemAutomaDevStaff.getActiveMode(held));
                     }
                 });
         UINetwork.registerActionHandler(
@@ -241,7 +252,7 @@ public class AutomataMod {
                                 held,
                                 worldServer,
                                 pos,
-                                com.x4yi.automata.item.DevStaffMode.fromName(data.getString("devMode")));
+                                com.x4yi.automata.item.ItemAutomaDevStaff.getActiveMode(held));
                     }
                 });
     }
@@ -273,12 +284,16 @@ public class AutomataMod {
         com.x4yi.automata.ai.WorldEntitySpatialIndex.clearAll();
         com.x4yi.automata.compat.ClaimProtectionCompat.clearAlerts();
         com.x4yi.automata.world.OwnerCapabilityRegistry.clearAll();
+        com.x4yi.automata.world.AutomatonLifecycleGuard.clearCaches();
         com.x4yi.automata.world.FakePlayerService.clearCaches();
         com.x4yi.automata.compat.SpartanWeaponryCompat.clearCaches();
         com.x4yi.automata.compat.SrpCompat.clearCaches();
         com.x4yi.automata.compat.flight.WingsFlightProvider.clearCaches();
         PathfindingExecutor.shutdown();
+        com.x4yi.automata.navigation.WorldCacheManager.clearAll();
+        com.x4yi.automata.navigation.RouteViabilityService.clearAll();
         SquadRegistry.clearAll();
+        com.x4yi.automata.coordination.ParkourSlotCoordinator.clearAll();
     }
 
     private static net.minecraft.nbt.NBTTagCompound buildDebugSyncPayload(net.minecraft.entity.player.EntityPlayerMP player) {
@@ -332,6 +347,15 @@ public class AutomataMod {
                 if (breakCount > 0) {
                     botTag.setByteArray("breaks", packLongs(breakScratch, breakCount));
                 }
+            }
+
+            com.x4yi.automata.movement.construction.PlacementTelemetry telemetry =
+                    bot.getMovementController().getPlacementTelemetry();
+            if (telemetry.getLastFailReason() != com.x4yi.automata.movement.construction.PlaceFailReason.NONE
+                    && telemetry.getLastTargetPacked() != Long.MIN_VALUE) {
+                botTag.setString("placeFail", telemetry.getLastFailReason().name());
+                botTag.setInteger("placeFails", telemetry.getConsecutiveFailures());
+                botTag.setLong("placeTarget", telemetry.getLastTargetPacked());
             }
 
             botsList.appendTag(botTag);

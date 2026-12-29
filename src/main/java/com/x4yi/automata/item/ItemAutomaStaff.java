@@ -70,6 +70,12 @@ public class ItemAutomaStaff extends Item {
             return EnumActionResult.SUCCESS;
         }
         ItemStack stack = player.getHeldItem(hand);
+        if (StaffInstruction.getActiveInstruction(stack) != null) {
+            if (worldIn instanceof WorldServer worldServer) {
+                handleRemoteLeftClickBlock(player, stack, worldServer, pos, facing, player.isSneaking(), null);
+            }
+            return EnumActionResult.SUCCESS;
+        }
         AutomaStaffMode mode = getActiveMode(stack);
         if (mode == AutomaStaffMode.ASSIGN_SAVING_CHEST || mode == AutomaStaffMode.ASSIGN_SOURCE_CHEST) {
             if (worldIn instanceof WorldServer worldServer) {
@@ -122,6 +128,9 @@ public class ItemAutomaStaff extends Item {
         }
         if (!canControl(playerIn, bot)) {
             return false;
+        }
+        if (StaffInstruction.getActiveInstruction(stack) != null) {
+            return handleRemoteLeftClickEntity(playerIn, stack, bot, false, playerIn.isSneaking(), null);
         }
         AutomaStaffMode mode = getActiveMode(stack);
         if (mode != AutomaStaffMode.SELECT_ZONE) {
@@ -194,6 +203,24 @@ public class ItemAutomaStaff extends Item {
         return handleRemoteLeftClickEntity(player, stack, bot, ctrlPressed, sneakPressed, null);
     }
 
+    @Override
+    public net.minecraft.util.ActionResult<ItemStack> onItemRightClick(World worldIn, EntityPlayer playerIn, EnumHand handIn) {
+        ItemStack held = playerIn.getHeldItem(handIn);
+        if (handIn == EnumHand.MAIN_HAND && playerIn.isSneaking()) {
+            if (!worldIn.isRemote) {
+                playerIn.openGui(
+                        com.x4yi.automata.AutomataMod.instance,
+                        com.x4yi.automata.gui.AutomatonGuiHandler.GUI_AUTOMA_STAFF,
+                        worldIn,
+                        0,
+                        0,
+                        0);
+            }
+            return new net.minecraft.util.ActionResult<>(EnumActionResult.SUCCESS, held);
+        }
+        return super.onItemRightClick(worldIn, playerIn, handIn);
+    }
+
     public static boolean handleRemoteLeftClickEntity(
             EntityPlayer player,
             ItemStack stack,
@@ -203,6 +230,10 @@ public class ItemAutomaStaff extends Item {
             @Nullable AutomaStaffMode mode) {
         if (!canControl(player, bot)) {
             return true;
+        }
+        StaffInstruction activeInstr = StaffInstruction.getActiveInstruction(stack);
+        if (activeInstr != null) {
+            return StaffInstructionExecutor.executeOnBot(player, stack, bot, activeInstr);
         }
         if (mode == AutomaStaffMode.TOGGLE_FOLLOW) {
             if (ctrlPressed && AutomatonBuiltInJobs.MINE.equals(bot.getTaskConfig().getJobId())) {
@@ -321,6 +352,22 @@ public class ItemAutomaStaff extends Item {
             BlockPos pos,
             boolean sneakPressed,
             @Nullable AutomaStaffMode mode) {
+        handleRemoteLeftClickBlock(player, stack, world, pos, null, sneakPressed, mode);
+    }
+
+    public static void handleRemoteLeftClickBlock(
+            EntityPlayer player,
+            ItemStack stack,
+            WorldServer world,
+            BlockPos pos,
+            @Nullable EnumFacing clickedFace,
+            boolean sneakPressed,
+            @Nullable AutomaStaffMode mode) {
+        StaffInstruction activeInstr = StaffInstruction.getActiveInstruction(stack);
+        if (activeInstr != null) {
+            StaffInstructionExecutor.executeOnBlock(player, stack, world, pos, clickedFace, activeInstr);
+            return;
+        }
         if (isMinerTargetMode(stack) && ModdedOreCatalog.isOreBlock(world, pos, world.getBlockState(pos))) {
             EntityAutomaton bound = resolveBoundAutomaton(world, stack);
             if (bound != null && canControl(player, bound)
@@ -435,16 +482,29 @@ public class ItemAutomaStaff extends Item {
         return tag != null && tag.getBoolean(TAG_MINER_TARGET_MODE);
     }
 
-    private static boolean canControl(EntityPlayer player, EntityAutomaton bot) {
+    static boolean canControl(EntityPlayer player, EntityAutomaton bot) {
         return bot.isOwnedBy(player) || player.canUseCommand(2, "");
     }
 
-    private static void bindAutomaton(ItemStack stack, EntityAutomaton bot) {
+    @Nullable
+    public static UUID getBoundAutomatonUuid(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        if (tag == null || !tag.hasKey(TAG_BOUND_UUID, Constants.NBT.TAG_STRING)) {
+            return null;
+        }
+        try {
+            return UUID.fromString(tag.getString(TAG_BOUND_UUID));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    public static void bindAutomaton(ItemStack stack, EntityAutomaton bot) {
         getOrCreateTag(stack).setString(TAG_BOUND_UUID, bot.getUniqueID().toString());
     }
 
     @Nullable
-    private static EntityAutomaton resolveBoundAutomaton(World world, ItemStack stack) {
+    public static EntityAutomaton resolveBoundAutomaton(World world, ItemStack stack) {
         NBTTagCompound tag = stack.getTagCompound();
         if (tag == null || !tag.hasKey(TAG_BOUND_UUID, Constants.NBT.TAG_STRING)) {
             return null;
@@ -507,10 +567,39 @@ public class ItemAutomaStaff extends Item {
         return null;
     }
 
+    public static void clearZone(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        if (tag != null) {
+            tag.removeTag(TAG_POS1);
+            tag.removeTag(TAG_POS2);
+        }
+    }
+
+    public static void unbindAutomaton(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        if (tag != null) {
+            tag.removeTag(TAG_BOUND_UUID);
+        }
+    }
+
+    public static boolean hasBoundAutomaton(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        return tag != null && tag.hasKey(TAG_BOUND_UUID) && !tag.getString(TAG_BOUND_UUID).isEmpty();
+    }
+
     @SideOnly(Side.CLIENT)
     @Override
     public void addInformation(ItemStack stack, @Nullable World worldIn, List<String> tooltip, ITooltipFlag flagIn) {
         tooltip.add(I18n.format("item.automata.automa_staff.tooltip"));
+        StaffInstruction active = StaffInstruction.getActiveInstruction(stack);
+        if (active != null) {
+            String summary = active.getType() == StaffInstruction.Type.DELIVER_ITEM && !active.getTemplateItem().isEmpty()
+                    ? active.getTemplateItem().getDisplayName()
+                    : I18n.format(active.getType().getLangKey());
+            tooltip.add(I18n.format("item.automata.automa_staff.active_instr", summary));
+        } else {
+            tooltip.add(I18n.format("item.automata.automa_staff.active_mode", getActiveMode(stack).getDisplayName()));
+        }
         BlockPos p1 = getPos1(stack);
         BlockPos p2 = getPos2(stack);
         if (p1 != null || p2 != null) {
@@ -518,11 +607,11 @@ public class ItemAutomaStaff extends Item {
         }
         BlockPos saving = getSavingChestPos(stack);
         if (saving != null) {
-            tooltip.add("Saving: " + formatPos(saving));
+            tooltip.add(I18n.format("gui.automata.tasks.saving") + ": " + formatPos(saving));
         }
         BlockPos source = getSourceChestPos(stack);
         if (source != null) {
-            tooltip.add("Source: " + formatPos(source));
+            tooltip.add(I18n.format("gui.automata.tasks.source") + ": " + formatPos(source));
         }
     }
 

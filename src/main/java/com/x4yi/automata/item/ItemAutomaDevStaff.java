@@ -36,6 +36,7 @@ public class ItemAutomaDevStaff extends Item {
     private static final String TAG_TEMPLATE_NBT = "DevTemplateBot";
     private static final String TAG_CLONE_COUNTER = "DevCloneCounter";
     private static final String TAG_BOUND_BOT_UUID = "DevBoundBotUuid";
+    private static final String TAG_DEV_STAFF_MODE = "DevStaffMode";
     private static final Pattern SUFFIX_PATTERN = Pattern.compile("^(.*)\\s+\\((\\d+)\\)$");
 
     public ItemAutomaDevStaff() {
@@ -79,7 +80,7 @@ public class ItemAutomaDevStaff extends Item {
         if (!(player.world instanceof WorldServer world)) {
             return;
         }
-        DevStaffMode active = mode != null ? mode : DevStaffMode.DUPLICATE_BOT;
+        DevStaffMode active = mode != null ? mode : getActiveMode(stack);
         switch (active) {
             case DUPLICATE_BOT -> {
                 if (target instanceof EntityAutomaton bot) {
@@ -117,7 +118,7 @@ public class ItemAutomaDevStaff extends Item {
             WorldServer world,
             BlockPos pos,
             @Nullable DevStaffMode mode) {
-        DevStaffMode active = mode != null ? mode : DevStaffMode.REVIVE_BOTS;
+        DevStaffMode active = mode != null ? mode : getActiveMode(stack);
         switch (active) {
             case DUPLICATE_BOT -> {
                 if (getOrCreateTag(stack).hasKey(TAG_TEMPLATE_NBT)) {
@@ -132,6 +133,31 @@ public class ItemAutomaDevStaff extends Item {
             case FORCE_DOWNED, FORCE_TARGET, RESET_AI ->
                     player.sendStatusMessage(new TextComponentString("Aim at an entity for " + active.getDisplayName()), true);
         }
+    }
+
+    public static DevStaffMode getActiveMode(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        if (tag != null && tag.hasKey(TAG_DEV_STAFF_MODE)) {
+            DevStaffMode parsed = DevStaffMode.fromName(tag.getString(TAG_DEV_STAFF_MODE));
+            if (parsed != null) {
+                return parsed;
+            }
+        }
+        return DevStaffMode.DUPLICATE_BOT;
+    }
+
+    public static void setActiveMode(ItemStack stack, @Nullable DevStaffMode mode) {
+        getOrCreateTag(stack).setString(TAG_DEV_STAFF_MODE, (mode != null ? mode : DevStaffMode.DUPLICATE_BOT).name());
+    }
+
+    public static boolean hasTemplate(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        return tag != null && tag.hasKey(TAG_TEMPLATE_NBT);
+    }
+
+    public static boolean hasBoundBot(ItemStack stack) {
+        NBTTagCompound tag = stack.getTagCompound();
+        return tag != null && tag.hasUniqueId(TAG_BOUND_BOT_UUID);
     }
 
     private static void saveBotTemplate(ItemStack stack, EntityAutomaton bot) {

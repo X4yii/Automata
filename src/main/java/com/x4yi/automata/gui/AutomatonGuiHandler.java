@@ -13,10 +13,18 @@ import com.x4yi.automata.entity.EntityAutomaton;
 public class AutomatonGuiHandler implements IGuiHandler {
 
     public static final int GUI_AUTOMATON = 1;
+    public static final int GUI_AUTOMA_STAFF = 2;
 
     @Nullable
     @Override
     public Object getServerGuiElement(int id, EntityPlayer player, World world, int x, int y, int z) {
+        if (id == GUI_AUTOMA_STAFF) {
+            net.minecraft.item.ItemStack held = player.getHeldItemMainhand();
+            if (!held.isEmpty() && held.getItem() instanceof com.x4yi.automata.item.ItemAutomaStaff) {
+                return new ContainerAutomaStaff(player);
+            }
+            return null;
+        }
         if (id != GUI_AUTOMATON) {
             return null;
         }
@@ -30,7 +38,24 @@ public class AutomatonGuiHandler implements IGuiHandler {
     @Nullable
     @Override
     public Object getClientGuiElement(int id, EntityPlayer player, World world, int x, int y, int z) {
-        if (id != GUI_AUTOMATON || !world.isRemote) {
+        if (!world.isRemote) {
+            return null;
+        }
+        if (id == GUI_AUTOMA_STAFF) {
+            net.minecraft.item.ItemStack held = player.getHeldItemMainhand();
+            if (held.isEmpty() || !(held.getItem() instanceof com.x4yi.automata.item.ItemAutomaStaff)) {
+                return null;
+            }
+            try {
+                Class<?> screenClass = Class.forName("com.x4yi.automata.client.gui.GuiAutomaStaffScreen");
+                return screenClass
+                        .getConstructor(ContainerAutomaStaff.class)
+                        .newInstance(new ContainerAutomaStaff(player));
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Failed to construct GuiAutomaStaffScreen", e);
+            }
+        }
+        if (id != GUI_AUTOMATON) {
             return null;
         }
         Entity entity = world.getEntityByID(x);

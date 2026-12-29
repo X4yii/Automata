@@ -69,6 +69,20 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
     };
     private static final int[] ARMOR_INDICES = { 3, 2, 1, 0 };
 
+    public static final int ARMOR_SLOT_START = 0;
+    public static final int ARMOR_SLOT_COUNT = 4;
+    public static final int HANDS_SLOT_START = 4;
+    public static final int HANDS_SLOT_END = 6;
+    public static final int BACKPACK_SLOT_INDEX = 6;
+    public static final int BOT_HOTBAR_START = 7;
+    public static final int BOT_HOTBAR_COUNT = 9;
+    public static final int BOT_STORAGE_START = 16;
+    public static final int BOT_STORAGE_ROWS = 2;
+    public static final int BOT_STORAGE_COUNT = 18;
+    public static final int PLAYER_INV_START = 34;
+    public static final int PLAYER_INV_ROWS = 3;
+    public static final int PLAYER_HOTBAR_START = 61;
+    public static final int INVENTORY_GRID_COLS = 9;
     private static final int BOT_SLOT_COUNT = 34;
     private static final int TOTAL_SLOT_COUNT = 70;
     public static final int BAUBLE_SLOT_START = TOTAL_SLOT_COUNT;
@@ -200,6 +214,10 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
 
     public int getBaubleSlotCount() {
         return baubleSlotCount;
+    }
+
+    public String getBaubleSlotTypeName(int baubleIndex) {
+        return com.x4yi.automata.compat.BaublesCompat.getSlotTypeName(baubleIndex);
     }
 
     public int getBackpackSlotStart() {
@@ -374,7 +392,7 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                 return ItemStack.EMPTY;
             }
         } else if (baubleSlotCount > 0 && index >= BAUBLE_SLOT_START) {
-            if (!mergeItemStack(current, BOT_SLOT_COUNT, TOTAL_SLOT_COUNT, true)) {
+            if (!slot.canTakeStack(playerIn) || !mergeItemStack(current, BOT_SLOT_COUNT, TOTAL_SLOT_COUNT, true)) {
                 return ItemStack.EMPTY;
             }
         } else if (index < BOT_SLOT_COUNT) {
@@ -394,7 +412,8 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                     || mergeItemStack(current, 7, BOT_SLOT_COUNT, false)
                     || (activeBpSlots > 0
                             && mergeItemStack(current, backpackSlotStart, backpackSlotStart + activeBpSlots, false))
-                    || (!bot.isEating() && mergeItemStack(current, 4, 6, false));
+                    || mergeItemStack(current, 5, 6, false)
+                    || (!bot.isEating() && mergeItemStack(current, 4, 5, false));
             if (!merged) {
                 return ItemStack.EMPTY;
             }
@@ -446,7 +465,16 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                 cfg.setPos2(null);
                 break;
             case "automata:set_chest":
-                applyChestTarget(cfg, payload.getString("chest"), resolveTargetBlock(sender));
+                BlockPos targetChest = resolveTargetBlock(sender);
+                if (com.x4yi.automata.ai.LogisticsService.resolveItemHandler(sender.world, targetChest) == null) {
+                    UINetwork.sendToast(
+                            sender,
+                            "Automata",
+                            net.minecraft.util.text.translation.I18n.translateToLocal("message.automata.not_a_chest"),
+                            2.0F);
+                    break;
+                }
+                applyChestTarget(cfg, payload.getString("chest"), targetChest);
                 UINetwork.sendToast(
                         sender,
                         "Automata",
@@ -459,13 +487,31 @@ public class ContainerAutomaton extends Container implements IServerActionHandle
                 applyChestTarget(cfg, payload.getString("chest"), null);
                 break;
             case "automata:set_deposit_here":
-                cfg.setDepositChest(resolveTargetBlock(sender));
+                BlockPos depositTarget = resolveTargetBlock(sender);
+                if (com.x4yi.automata.ai.LogisticsService.resolveItemHandler(sender.world, depositTarget) != null) {
+                    cfg.setDepositChest(depositTarget);
+                } else {
+                    UINetwork.sendToast(
+                            sender,
+                            "Automata",
+                            net.minecraft.util.text.translation.I18n.translateToLocal("message.automata.not_a_chest"),
+                            2.0F);
+                }
                 break;
             case "automata:clear_deposit":
                 cfg.setDepositChest(null);
                 break;
             case "automata:set_source_here":
-                cfg.setSourceChest(resolveTargetBlock(sender));
+                BlockPos sourceTarget = resolveTargetBlock(sender);
+                if (com.x4yi.automata.ai.LogisticsService.resolveItemHandler(sender.world, sourceTarget) != null) {
+                    cfg.setSourceChest(sourceTarget);
+                } else {
+                    UINetwork.sendToast(
+                            sender,
+                            "Automata",
+                            net.minecraft.util.text.translation.I18n.translateToLocal("message.automata.not_a_chest"),
+                            2.0F);
+                }
                 break;
             case "automata:clear_source":
                 cfg.setSourceChest(null);
