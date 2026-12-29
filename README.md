@@ -9,7 +9,7 @@ Autonomous player-like agents with 3D navigation, tactical & aerial combat, surv
 - **Minecraft:** `1.12.2`
 - **Mod Loader:** **CleanroomMC** `0.6.X` (Java 21) or `0.7.X` (Java 25)
 - **Java:** `21+` (compiled targeting CleanroomMC / Java 25)
-- **Required Dependency:** **[x4ui](https://github.com/X4yii/x4ui)** (`r1.0b7+`)
+- **Required Dependency:** **[x4ui](https://github.com/X4yii/x4ui)** (`r1.0b8`)
 - **Optional Integrations:** Hwyla / Waila, HEI / JEI, Useful Backpacks, Baubles & RLArtifacts (7 accessory slots in Overview), Wings (server-side flight physics, Wings layer & aerial combat), Aqua Acrobatics (modern 1.13+ swimming physics & render), Scape and Run: Parasites + NoCubes SRP Combat Addon, Spartan Weaponry, OptiFine / Dynamic Lights (offhand torch), and claim/protection mods (via `ClaimProtectionCompat`)
 
 ---
