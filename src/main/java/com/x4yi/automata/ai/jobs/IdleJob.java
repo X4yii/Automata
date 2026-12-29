@@ -83,6 +83,9 @@ public class IdleJob implements IAutomatonJob {
         BlockPos center = owner.getPosition();
         BlockPos best = null;
         double bestScore = Double.MAX_VALUE;
+        double slotAngle = bot.getEntityId() * 2.399963229728653D;
+        double preferredX = owner.posX + Math.cos(slotAngle) * 2.4D;
+        double preferredZ = owner.posZ + Math.sin(slotAngle) * 2.4D;
         for (int dx = -3; dx <= 3; dx++) {
             for (int dz = -3; dz <= 3; dz++) {
                 int horizSq = dx * dx + dz * dz;
@@ -94,9 +97,9 @@ public class IdleJob implements IAutomatonJob {
                     if (!isStandable(world, feet) || ctx.isGoalOnCooldown(feet, now)) {
                         continue;
                     }
-                    double ownerDist = Math.abs(Math.sqrt(horizSq) - 2.0D);
-                    double botDist = bot.getDistanceSqToCenter(feet);
-                    double score = ownerDist * 6.0D + botDist * 0.25D + Math.abs(dy) * 1.5D;
+                    double ownerDist = Math.abs(Math.sqrt(horizSq) - 2.2D);
+                    double slotDistSq = feet.distanceSqToCenter(preferredX, feet.getY() + 0.5D, preferredZ);
+                    double score = ownerDist * 5.0D + slotDistSq * 1.2D + Math.abs(dy) * 1.5D;
                     if (score < bestScore) {
                         bestScore = score;
                         best = feet;
@@ -119,9 +122,9 @@ public class IdleJob implements IAutomatonJob {
 
     private static boolean isStandable(WorldServer world, BlockPos feet) {
         return world.isBlockLoaded(feet)
-                && world.getBlockState(feet.down()).getMaterial().isSolid()
-                && world.isAirBlock(feet)
-                && world.isAirBlock(feet.up());
+                && com.x4yi.automata.movement.CellClassifier.isSolidSupport(world, feet.down())
+                && com.x4yi.automata.movement.CellClassifier.isPassable(world, feet)
+                && com.x4yi.automata.movement.CellClassifier.isPassable(world, feet.up());
     }
 
     private static BlockPos pickRoamSpotAround(WorldServer world, EntityAutomaton bot, EntityPlayer owner) {

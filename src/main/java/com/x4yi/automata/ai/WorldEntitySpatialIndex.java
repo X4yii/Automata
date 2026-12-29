@@ -167,7 +167,9 @@ public final class WorldEntitySpatialIndex {
             for (int i = 0, n = activeBuckets.size(); i < n; i++) {
                 ChunkBucket bucket = activeBuckets.get(i);
                 bucket.clear();
-                freeBuckets.add(bucket);
+                if (freeBuckets.size() < 256) {
+                    freeBuckets.add(bucket);
+                }
             }
             activeBuckets.clear();
             chunks.clear();

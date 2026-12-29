@@ -45,11 +45,11 @@ public interface IAutomatonContext {
 
     IItemHandlerModifiable getCombinedInventory();
 
-    boolean tryReserveBlock(BlockPos pos, long ttlTicks);
+    boolean tryReserveBlock(BlockPos pos, boolean activelyBreaking, boolean canInteractNow, long ttlTicks);
 
     void releaseBlock(BlockPos pos);
 
-    boolean isBlockReservedByOther(BlockPos pos);
+    boolean isBlockReservedByOther(BlockPos pos, boolean canInteractNow);
 
     boolean stepBreakBlock(BlockPos pos);
 

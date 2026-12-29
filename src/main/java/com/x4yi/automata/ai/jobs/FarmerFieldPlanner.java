@@ -25,7 +25,11 @@ final class FarmerFieldPlanner {
     static boolean tryRightClickHarvestModdedCrop(AutomatonAIContext ctx, WorldServer world, EntityAutomaton bot, BlockPos cropPos) {
         IBlockState before = world.getBlockState(cropPos);
         Block block = before.getBlock();
-        if (block instanceof BlockCrops || !(block instanceof IGrowable)) {
+        if (block == Blocks.WHEAT
+                || block == Blocks.CARROTS
+                || block == Blocks.POTATOES
+                || block == Blocks.BEETROOTS
+                || !(block instanceof IGrowable)) {
             return false;
         }
         ctx.getMovement().lookAtBlockFace(cropPos, EnumFacing.UP);
@@ -39,8 +43,13 @@ final class FarmerFieldPlanner {
     }
 
     static boolean isPlantableSoil(WorldServer world, BlockPos soil) {
-        Block block = world.getBlockState(soil).getBlock();
-        return block == Blocks.FARMLAND || block == Blocks.SOUL_SAND;
+        IBlockState state = world.getBlockState(soil);
+        Block block = state.getBlock();
+        if (block == Blocks.FARMLAND || block == Blocks.SOUL_SAND) {
+            return true;
+        }
+        return Blocks.WHEAT instanceof net.minecraftforge.common.IPlantable wheat
+                && block.canSustainPlant(state, world, soil, EnumFacing.UP, wheat);
     }
 
     static boolean isClearableFoliage(WorldServer world, BlockPos pos) {
@@ -81,7 +90,13 @@ final class FarmerFieldPlanner {
         if (block == Blocks.PUMPKIN || block == Blocks.MELON_BLOCK) {
             return hasAdjacentStem(world, pos);
         }
-        if (block instanceof IGrowable growable && block != Blocks.GRASS && block != Blocks.TALLGRASS && block != Blocks.DOUBLE_PLANT) {
+        if (block instanceof IGrowable growable
+                && block != Blocks.GRASS
+                && block != Blocks.TALLGRASS
+                && block != Blocks.DOUBLE_PLANT
+                && !(block instanceof net.minecraft.block.BlockSapling)
+                && !(block instanceof net.minecraft.block.BlockMushroom)
+                && !(block instanceof net.minecraft.block.BlockFlower)) {
             return !growable.canGrow(world, pos, state, false);
         }
         return false;

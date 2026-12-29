@@ -13,6 +13,7 @@ public final class AutomatonBuiltInJobs {
     public static final ResourceLocation AGGRESSIVE_GUARD = new ResourceLocation("automata", "aggressive_guard");
     public static final ResourceLocation COURIER = new ResourceLocation("automata", "courier");
     public static final ResourceLocation ROAM = new ResourceLocation("automata", "roam");
+    public static final ResourceLocation TUNNEL = new ResourceLocation("automata", "tunnel");
 
     private AutomatonBuiltInJobs() {
     }

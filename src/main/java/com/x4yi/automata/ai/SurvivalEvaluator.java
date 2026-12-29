@@ -45,14 +45,15 @@ public final class SurvivalEvaluator {
     private SurvivalEvaluator() {}
 
     public static boolean isImmediateHazard(EntityAutomaton bot) {
-        return bot.isInLava()
-                || bot.isBurning()
+        return com.x4yi.automata.movement.HazardBlockClassifier.isBotInDangerousFluidOrFire(bot)
                 || bot.posY < 0.0D
                 || com.x4yi.automata.movement.SwimController.isAirEmergency(bot);
     }
 
     public static boolean isImmediateHazard(AutomatonAIContext ctx) {
-        return isImmediateHazard(ctx.getAutomaton()) || ctx.hasCachedExplosiveHazard(DANGER_SCAN_RADIUS);
+        return isImmediateHazard(ctx.getAutomaton())
+                || ctx.hasCachedExplosiveHazard(DANGER_SCAN_RADIUS)
+                || ExplosiveHazardDetector.findIntersectingAreaHazard(ctx, DANGER_SCAN_RADIUS + 2.0D) != null;
     }
 
     public static boolean hasActionableLowHealthSurvival(AutomatonAIContext ctx) {
@@ -203,7 +204,7 @@ public final class SurvivalEvaluator {
             ctx.resetReviveChannel();
             return rescueFromVoid(ctx, bot);
         }
-        if (bot.isInLava() || bot.isBurning()) {
+        if (com.x4yi.automata.movement.HazardBlockClassifier.isBotInDangerousFluidOrFire(bot)) {
             ctx.resetReviveChannel();
             escapeHazard(ctx, bot.getPosition());
             return true;
@@ -224,6 +225,13 @@ public final class SurvivalEvaluator {
                 return true;
             }
             fleeFrom(ctx, explosive.getPositionVector());
+            return true;
+        }
+
+        Entity areaHazard = ExplosiveHazardDetector.findIntersectingAreaHazard(ctx, DANGER_SCAN_RADIUS + 2.0D);
+        if (areaHazard != null) {
+            ctx.resetReviveChannel();
+            evadeAreaHazard(ctx, bot, areaHazard);
             return true;
         }
         return false;
@@ -375,19 +383,24 @@ public final class SurvivalEvaluator {
 
     public static void tickLavaEscape20Hz(AutomatonAIContext ctx) {
         EntityAutomaton bot = ctx.getAutomaton();
-        if (!bot.isInLava()) {
+        WorldServer world = ctx.getWorld();
+        BlockPos feet = bot.getPosition();
+        boolean inDangerousFluid = bot.isInLava()
+                || (world.isBlockLoaded(feet)
+                        && com.x4yi.automata.movement.HazardBlockClassifier.isDangerousFluid(world.getBlockState(feet)));
+        if (!inDangerousFluid) {
             return;
         }
         if (bot.isEating()) {
             bot.cancelEating();
         }
-        WorldServer world = ctx.getWorld();
-        BlockPos feet = bot.getPosition();
         BlockPos below = feet.down();
         if (world.isBlockLoaded(below) && !world.getBlockState(below).getMaterial().isSolid()) {
             ctx.getMovement().placeSupportBlockAt(world, below, false, true);
         }
-        if (world.isBlockLoaded(feet) && world.getBlockState(feet).getMaterial() == Material.LAVA) {
+        if (world.isBlockLoaded(feet)
+                && (world.getBlockState(feet).getMaterial() == Material.LAVA
+                        || com.x4yi.automata.movement.HazardBlockClassifier.isDangerousFluid(world.getBlockState(feet)))) {
             ctx.getMovement().placeSupportBlockAt(world, feet, false, true);
         }
         if (bot.motionY < 0.25D) {
@@ -459,39 +472,104 @@ public final class SurvivalEvaluator {
         return HazardResponse.FLEE_HAZARD;
     }
 
+    private static void evadeAreaHazard(AutomatonAIContext ctx, EntityAutomaton bot, Entity hazard) {
+        if (bot.getFlightController().isEffectivelyAirborne(bot)
+                && com.x4yi.automata.ai.jobs.AerialCombatController.flyAwayFromThreat(
+                        ctx, bot, hazard, ctx.getWorldTime())) {
+            ctx.stopGroundNavigation();
+            return;
+        }
+        double dx = bot.posX - hazard.posX;
+        double dz = bot.posZ - hazard.posZ;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 0.05D) {
+            double yawRad = Math.toRadians(bot.rotationYaw);
+            dx = -Math.sin(yawRad);
+            dz = Math.cos(yawRad);
+            len = 1.0D;
+        }
+        double nx = dx / len;
+        double nz = dz / len;
+        double escapeDist = ExplosiveHazardDetector.computeEffectiveStaticHazardRadius(hazard)
+                + bot.width * 0.5D
+                + 2.5D;
+        BlockPos goal = new BlockPos(
+                Math.floor(hazard.posX + nx * escapeDist),
+                Math.floor(bot.posY),
+                Math.floor(hazard.posZ + nz * escapeDist));
+        BlockPos safe = findNearestSafeDrySpot(ctx.getWorld(), goal, 3, 2, false);
+        ctx.requestPathTo(safe != null ? safe : goal, true);
+        if (!bot.isInWater()) {
+            ctx.getMovement().lookSmoothlyAt(
+                    bot.posX + nx * 3.0D,
+                    bot.posY + bot.getEyeHeight(),
+                    bot.posZ + nz * 3.0D);
+            ctx.getMovement().moveDirectlyToward(bot.posX + nx * 2.5D, bot.posZ + nz * 2.5D, 1.15F, false);
+        }
+    }
+
     private static void escapeHazard(AutomatonAIContext ctx, BlockPos pos) {
         EntityAutomaton bot = ctx.getAutomaton();
         WorldServer world = ctx.getWorld();
-        boolean inLava = bot.isInLava();
-        if (inLava) {
-            tickLavaEscape20Hz(ctx);
-            BlockPos drySpot = findNearestSafeDrySpot(world, pos, LAVA_ESCAPE_SCAN_RADIUS, 3, false);
+        boolean inDangerousFluid = bot.isInLava()
+                || (world.isBlockLoaded(pos)
+                        && com.x4yi.automata.movement.HazardBlockClassifier.isDangerousFluid(world.getBlockState(pos)));
+        if (inDangerousFluid) {
+            BlockPos drySpot = findNearestSafeDrySpotExcludingOrigin(world, pos, LAVA_ESCAPE_SCAN_RADIUS, 3, false);
             if (drySpot != null) {
                 ctx.requestPathTo(drySpot, true);
                 return;
             }
-        } else {
-            BlockPos waterSpot = findNearestWaterSpot(world, pos, WATER_EXTINGUISH_SCAN_RADIUS, 3);
-            if (waterSpot != null) {
-                ctx.requestPathTo(waterSpot, true);
-                return;
+            if (bot.isInLava() || inDangerousFluid) {
+                bot.getJumpHelper().setJumping();
             }
-            BlockPos shadeSpot = findNearestSafeDrySpot(world, pos, COVER_SCAN_RADIUS, 3, true);
-            if (shadeSpot != null) {
-                ctx.requestPathTo(shadeSpot, true);
-                return;
-            }
-            BlockPos safeSpot = findNearestSafeDrySpot(world, pos, 8, 2, false);
-            if (safeSpot != null && safeSpot.distanceSq(pos) > 4.0D) {
-                ctx.requestPathTo(safeSpot, true);
-                return;
+            return;
+        }
+        if (com.x4yi.automata.ai.jobs.TacticalUtilityController.trySelfExtinguishWithWaterBucket(ctx)) {
+            return;
+        }
+        BlockPos safeSpot = findNearestSafeDrySpotExcludingOrigin(world, pos, 6, 2, false);
+        if (safeSpot != null) {
+            ctx.requestPathTo(safeSpot, true);
+            return;
+        }
+        BlockPos waterSpot = findNearestWaterSpot(world, pos, WATER_EXTINGUISH_SCAN_RADIUS, 3);
+        if (waterSpot != null) {
+            ctx.requestPathTo(waterSpot, true);
+        }
+    }
+
+    @Nullable
+    private static BlockPos findNearestSafeDrySpotExcludingOrigin(
+            WorldServer world,
+            BlockPos origin,
+            int radiusXZ,
+            int radiusY,
+            boolean requireShade) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int dy = -radiusY; dy <= radiusY; dy++) {
+            for (int dx = -radiusXZ; dx <= radiusXZ; dx++) {
+                for (int dz = -radiusXZ; dz <= radiusXZ; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    BlockPos candidate = origin.add(dx, dy, dz);
+                    if (!isSafeDrySpot(world, candidate)) {
+                        continue;
+                    }
+                    if (requireShade && world.canSeeSky(candidate)) {
+                        continue;
+                    }
+                    double dSq = candidate.distanceSq(origin);
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        best = candidate;
+                    }
+                }
             }
         }
-        if (bot.onGround || inLava) {
-            bot.getJumpHelper().setJumping();
-        }
-        BlockPos escape = pos.add(bot.getRNG().nextInt(7) - 3, 1, bot.getRNG().nextInt(7) - 3);
-        ctx.requestPathTo(escape, true);
+        return best;
     }
 
     @Nullable
@@ -571,15 +649,25 @@ public final class SurvivalEvaluator {
         if (!world.isBlockLoaded(feet)) {
             return false;
         }
-        if (!world.getBlockState(feet.down()).getMaterial().isSolid()) {
+        BlockPos below = feet.down();
+        if (!world.isBlockLoaded(below)) {
+            return false;
+        }
+        net.minecraft.block.state.IBlockState belowState = world.getBlockState(below);
+        if (!belowState.getMaterial().isSolid()
+                || com.x4yi.automata.movement.HazardBlockClassifier.isDamagingContactBlock(world, below, belowState)) {
             return false;
         }
         if (!isPassableDryNonHazard(world, feet) || !isPassableDryNonHazard(world, feet.up())) {
             return false;
         }
         for (EnumFacing facing : EnumFacing.HORIZONTALS) {
-            Material adj = world.getBlockState(feet.offset(facing)).getMaterial();
-            if (adj == Material.LAVA || adj == Material.FIRE) {
+            BlockPos adjPos = feet.offset(facing);
+            if (!world.isBlockLoaded(adjPos)) {
+                continue;
+            }
+            net.minecraft.block.state.IBlockState adjState = world.getBlockState(adjPos);
+            if (com.x4yi.automata.movement.HazardBlockClassifier.isDamagingContactBlock(world, adjPos, adjState)) {
                 return false;
             }
         }
@@ -587,19 +675,26 @@ public final class SurvivalEvaluator {
     }
 
     private static boolean isPassableNonHazard(WorldServer world, BlockPos pos) {
-        Material mat = world.getBlockState(pos).getMaterial();
-        if (mat == Material.LAVA || mat == Material.FIRE) {
+        if (!world.isBlockLoaded(pos)) {
             return false;
         }
-        return world.isAirBlock(pos) || world.getBlockState(pos).getCollisionBoundingBox(world, pos) == null;
+        net.minecraft.block.state.IBlockState state = world.getBlockState(pos);
+        if (com.x4yi.automata.movement.HazardBlockClassifier.isDamagingContactBlock(world, pos, state)) {
+            return false;
+        }
+        return world.isAirBlock(pos) || state.getCollisionBoundingBox(world, pos) == null;
     }
 
     private static boolean isPassableDryNonHazard(WorldServer world, BlockPos pos) {
-        Material mat = world.getBlockState(pos).getMaterial();
-        if (mat == Material.WATER || mat == Material.LAVA || mat == Material.FIRE) {
+        if (!world.isBlockLoaded(pos)) {
             return false;
         }
-        return world.isAirBlock(pos) || world.getBlockState(pos).getCollisionBoundingBox(world, pos) == null;
+        net.minecraft.block.state.IBlockState state = world.getBlockState(pos);
+        if (state.getMaterial().isLiquid()
+                || com.x4yi.automata.movement.HazardBlockClassifier.isDamagingContactBlock(world, pos, state)) {
+            return false;
+        }
+        return world.isAirBlock(pos) || state.getCollisionBoundingBox(world, pos) == null;
     }
 
     private static void fleeFrom(AutomatonAIContext ctx, Vec3d threatPos) {

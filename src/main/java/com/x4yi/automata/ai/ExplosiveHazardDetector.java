@@ -6,6 +6,7 @@ import java.util.Locale;
 import javax.annotation.Nullable;
 
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityAreaEffectCloud;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.item.EntityMinecartTNT;
 import net.minecraft.entity.item.EntityTNTPrimed;
@@ -21,7 +22,8 @@ import com.x4yi.automata.entity.EntityAutomaton;
 
 public final class ExplosiveHazardDetector {
 
-    public static final double STATIC_HAZARD_MARGIN_BLOCKS = 1.0D;
+    public static final double STATIC_HAZARD_MARGIN_BLOCKS = 1.25D;
+    public static final double MIN_MODDED_AREA_HAZARD_RADIUS = 3.5D;
 
     private ExplosiveHazardDetector() {}
 
@@ -50,6 +52,9 @@ public final class ExplosiveHazardDetector {
 
     @Nullable
     public static Entity findNearestExplosive(EntityAutomaton bot, double radius) {
+        if (bot.getBrain() != null && bot.getBrain().getContext() != null) {
+            return findNearestExplosive(bot.getBrain().getContext(), radius);
+        }
         AxisAlignedBB box = bot.getEntityBoundingBox().grow(radius);
         List<Entity> nearby = bot.world.getEntitiesWithinAABBExcludingEntity(bot, box);
         return selectNearestExplosive(bot, nearby, radius);
@@ -78,7 +83,14 @@ public final class ExplosiveHazardDetector {
         if (entity == null || !entity.isEntityAlive()) {
             return false;
         }
-        if (entity instanceof EntityItem || isStaticAreaHazard(entity)) {
+        if (entity instanceof EntityItem) {
+            return false;
+        }
+        if (ModCompatBridge.isDirectionalGroundWave(entity)
+                || ModCompatBridge.isImminentSwellingExplosive(entity)) {
+            return true;
+        }
+        if (isStaticAreaHazard(entity)) {
             return false;
         }
         if (entity instanceof EntityTNTPrimed) {
@@ -89,10 +101,6 @@ public final class ExplosiveHazardDetector {
         }
         if (entity instanceof EntityCreeper creeper) {
             return creeper.getCreeperState() > 0;
-        }
-        if (ModCompatBridge.isDirectionalGroundWave(entity)
-                || ModCompatBridge.isImminentSwellingExplosive(entity)) {
-            return true;
         }
         if (entity instanceof EntityFireball || entity instanceof EntityShulkerBullet) {
             return true;
@@ -105,6 +113,44 @@ public final class ExplosiveHazardDetector {
         return ModCompatBridge.isStaticAreaHazard(entity);
     }
 
+    public static double computeEffectiveStaticHazardRadius(Entity entity) {
+        double radius = entity.width * 0.5D;
+        if (entity instanceof EntityAreaEffectCloud cloud) {
+            radius = Math.max(radius, cloud.getRadius());
+        } else {
+            radius = Math.max(radius, MIN_MODDED_AREA_HAZARD_RADIUS);
+        }
+        return radius;
+    }
+
+    @Nullable
+    public static Entity findIntersectingAreaHazard(AutomatonAIContext ctx, double scanRadius) {
+        EntityAutomaton bot = ctx.getAutomaton();
+        double botHalfW = bot.width * 0.5D;
+        List<Entity> nearby = ctx.getNearbyHazardAndProjectileEntities(scanRadius);
+        Entity closest = null;
+        double bestExcess = Double.NEGATIVE_INFINITY;
+        for (int i = 0, n = nearby.size(); i < n; i++) {
+            Entity entity = nearby.get(i);
+            if (!isStaticAreaHazard(entity)) {
+                continue;
+            }
+            if (Math.abs(bot.posY - entity.posY) > Math.max(2.75D, entity.height + 1.75D)) {
+                continue;
+            }
+            double clearance = computeEffectiveStaticHazardRadius(entity) + botHalfW + STATIC_HAZARD_MARGIN_BLOCKS;
+            double dx = bot.posX - entity.posX;
+            double dz = bot.posZ - entity.posZ;
+            double dist = Math.sqrt(dx * dx + dz * dz);
+            double penetration = clearance - dist;
+            if (penetration > 0.0D && penetration > bestExcess) {
+                bestExcess = penetration;
+                closest = entity;
+            }
+        }
+        return closest;
+    }
+
     public static boolean computeStaticHazardClearance(
             AutomatonAIContext ctx,
             double botX,
@@ -115,17 +161,17 @@ public final class ExplosiveHazardDetector {
         outPushXz[1] = 0.0D;
         EntityAutomaton bot = ctx.getAutomaton();
         double botHalfW = bot.width * 0.5D;
-        List<Entity> nearby = ctx.getNearbyHazardAndProjectileEntities(8.0D);
+        List<Entity> nearby = ctx.getNearbyHazardAndProjectileEntities(10.0D);
         boolean active = false;
         for (int i = 0, n = nearby.size(); i < n; i++) {
             Entity entity = nearby.get(i);
             if (!isStaticAreaHazard(entity)) {
                 continue;
             }
-            if (Math.abs(botY - entity.posY) > Math.max(2.5D, entity.height + 1.5D)) {
+            if (Math.abs(botY - entity.posY) > Math.max(2.75D, entity.height + 1.75D)) {
                 continue;
             }
-            double minClearance = (entity.width * 0.5D) + botHalfW + STATIC_HAZARD_MARGIN_BLOCKS;
+            double minClearance = computeEffectiveStaticHazardRadius(entity) + botHalfW + STATIC_HAZARD_MARGIN_BLOCKS;
             if (accumulateStaticHazardRepulsion(
                     botX, botZ, entity.posX, entity.posZ, minClearance, outPushXz)) {
                 active = true;

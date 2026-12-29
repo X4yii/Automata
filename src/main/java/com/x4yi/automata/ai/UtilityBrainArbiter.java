@@ -26,7 +26,29 @@ public final class UtilityBrainArbiter {
             boolean safeLootAvailable,
             boolean logisticsReady,
             float inventoryOccupancy,
-            boolean hasActiveCommittedJob) {
+            boolean hasActiveCommittedJob,
+            boolean urgentRestock) {
+
+        public UtilityState(
+                boolean inHazardOrExplosive,
+                boolean lowHealthNeedsSurvival,
+                boolean allyNeedsRevive,
+                boolean hasThreatOrRevenge,
+                boolean safeLootAvailable,
+                boolean logisticsReady,
+                float inventoryOccupancy,
+                boolean hasActiveCommittedJob) {
+            this(
+                    inHazardOrExplosive,
+                    lowHealthNeedsSurvival,
+                    allyNeedsRevive,
+                    hasThreatOrRevenge,
+                    safeLootAvailable,
+                    logisticsReady,
+                    inventoryOccupancy,
+                    hasActiveCommittedJob,
+                    false);
+        }
 
         public static Builder builder() {
             return new Builder();
@@ -41,6 +63,7 @@ public final class UtilityBrainArbiter {
             private boolean logisticsReady;
             private float inventoryOccupancy;
             private boolean hasActiveCommittedJob;
+            private boolean urgentRestock;
 
             public Builder inHazardOrExplosive(boolean value) {
                 this.inHazardOrExplosive = value;
@@ -82,6 +105,11 @@ public final class UtilityBrainArbiter {
                 return this;
             }
 
+            public Builder urgentRestock(boolean value) {
+                this.urgentRestock = value;
+                return this;
+            }
+
             public UtilityState build() {
                 return new UtilityState(
                         inHazardOrExplosive,
@@ -91,7 +119,8 @@ public final class UtilityBrainArbiter {
                         safeLootAvailable,
                         logisticsReady,
                         inventoryOccupancy,
-                        hasActiveCommittedJob);
+                        hasActiveCommittedJob,
+                        urgentRestock);
             }
         }
     }
@@ -109,8 +138,15 @@ public final class UtilityBrainArbiter {
             float occ = Float.isFinite(state.inventoryOccupancy())
                     ? Math.max(0.0F, Math.min(1.0F, state.inventoryOccupancy()))
                     : 0.0F;
-            return AutomataConfig.arbiterLogisticsBaseWeight
+            double baseScore = AutomataConfig.arbiterLogisticsBaseWeight
                     + AutomataConfig.arbiterLogisticsOccupancyScale * occ;
+            if (state.hasThreatOrRevenge()) {
+                return Math.min(baseScore, Math.max(0.0D, AutomataConfig.arbiterSelfDefenseWeight - 0.10D));
+            }
+            if (occ >= 0.85F) {
+                return Math.max(0.78D, baseScore);
+            }
+            return state.urgentRestock() ? Math.max(0.80D, baseScore) : baseScore;
         });
         scorers.put(BrainBehavior.SEEK_LOOT, UtilityBrainArbiter::scoreSeekLoot);
         scorers.put(BrainBehavior.ACTIVE_JOB, state -> state.hasActiveCommittedJob()

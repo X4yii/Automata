@@ -36,6 +36,7 @@ public class AutomatonBrain {
     private static final long OVERRIDE_BACKOFF_TICKS = 60L;
 
     private final AutomatonAIContext context;
+    private final AutomatonRecallController recallController = new AutomatonRecallController();
     private final Map<ResourceLocation, IAutomatonJob> jobs = new HashMap<>();
     private final int[] overrideFailures = new int[BrainBehavior.values().length];
     private final long[] overrideBackoffUntil = new long[BrainBehavior.values().length];
@@ -44,6 +45,7 @@ public class AutomatonBrain {
     private BrainBehavior activeBehavior = BrainBehavior.ACTIVE_JOB;
     private int decisionCooldownTicks;
     private float cachedOccupancy = -1.0F;
+    private boolean cachedCombatTargetsInRange;
     private long lastSquadSupplyScanTick = Long.MIN_VALUE;
 
     public AutomatonBrain(EntityAutomaton automaton) {
@@ -56,6 +58,14 @@ public class AutomatonBrain {
 
     public AutomatonAIContext getContext() {
         return context;
+    }
+
+    public IAutomatonJob getJob(ResourceLocation id) {
+        return jobs.get(id);
+    }
+
+    public AutomatonRecallController getRecallController() {
+        return recallController;
     }
 
     @Nullable
@@ -80,6 +90,10 @@ public class AutomatonBrain {
                 ? BudgetedTickScheduler.getServerMspt(context.getAutomaton().world.getMinecraftServer())
                 : 0.0D;
         return BudgetedTickScheduler.scaleInterval(base, mspt);
+    }
+
+    public BrainBehavior getActiveBehavior() {
+        return activeBehavior;
     }
 
     private boolean isCombatJob(ResourceLocation jobId) {
@@ -154,8 +168,15 @@ public class AutomatonBrain {
         }
 
         long benchSurvivalStart = benchBrainStart != 0L ? System.nanoTime() : 0L;
-        TacticalUtilityController.tickWaterDropClutch20Hz(context);
-        com.x4yi.automata.ai.jobs.VengeanceBookController.tickAirClutch20Hz(context);
+        if (context.getActiveWaterDropPos() != null || (!bot.onGround && bot.fallDistance > 2.5F)) {
+            TacticalUtilityController.tickWaterDropClutch20Hz(context);
+        }
+        if (bot.isBurning()) {
+            TacticalUtilityController.trySelfExtinguishWithWaterBucket(context);
+        }
+        if (!bot.onGround && bot.fallDistance > 2.5F) {
+            com.x4yi.automata.ai.jobs.VengeanceBookController.tickAirClutch20Hz(context);
+        }
         TacticalUtilityController.tryEmergencyPearlRescue(context);
         TacticalUtilityController.tryDrinkConsumable(context);
         if (SurvivalEvaluator.tickVoidRescue20Hz(context)) {
@@ -176,7 +197,7 @@ public class AutomatonBrain {
         boolean freshNonCombatHit = !isCombatJob(activeJobId)
                 && bot.hurtTime > 0
                 && bot.hurtTime == bot.maxHurtTime;
-        if (immediateHazard || targetLost || freshNonCombatHit) {
+        if (immediateHazard || targetLost || freshNonCombatHit || context.getRevivingTargetId() >= 0) {
             decisionCooldownTicks = 0;
         }
         if (benchSurvivalStart != 0L) {
@@ -193,12 +214,16 @@ public class AutomatonBrain {
             decisionCooldownTicks = computeDecisionIntervalTicks();
             IAutomatonJob activeJob = jobs.get(activeJobId);
             boolean combatWithTargets = isCombatJob(activeJobId) && hasCombatTargetsInRange(bot);
+            cachedCombatTargetsInRange = combatWithTargets;
             boolean committedWork = (activeJob != null && activeJob.hasCommittedWork(context))
                     || combatWithTargets
                     || context.getMiningController().isMining();
             float occupancy = cachedOccupancy;
-            boolean lowHealthOrWither = SurvivalEvaluator.hasActionableLowHealthSurvival(context);
-            boolean activeRangedCombat = isCombatJob(activeJobId) && hasActiveRangedEngagement(bot);
+            boolean lowHealthOrWither = SurvivalEvaluator.hasActionableLowHealthSurvival(context)
+                    || (activeBehavior == BrainBehavior.SURVIVAL
+                            && bot.getMaxHealth() > 0.0F
+                            && (bot.getHealth() / bot.getMaxHealth()) < 0.55F);
+            boolean activeRangedCombat = isCombatJob(activeJobId) && hasActiveRangedEngagement(bot, combatWithTargets);
             boolean hasUnclaimedDowned = context.getBlackboard().findNearestDowned(entityId, bot.getPosition(), worldTime) != null;
             boolean isDesignatedMedic = context.getRevivingTargetId() >= 0;
             boolean suppressReviveForRanged = activeRangedCombat && !hasUnclaimedDowned && !isDesignatedMedic;
@@ -209,43 +234,49 @@ public class AutomatonBrain {
                     && bot.getRevengeTarget() != null
                     && bot.getRevengeTarget().isEntityAlive();
             boolean ownerFar = isOwnerFarAway(bot, 256.0D);
+            boolean recallActive = recallController.isActive();
             UtilityState utilityState = UtilityState.builder()
                     .inHazardOrExplosive(immediateHazard)
                     .lowHealthNeedsSurvival(lowHealthOrWither)
-                    .allyNeedsRevive(allyNeedsRevive)
+                    .allyNeedsRevive(!recallActive && allyNeedsRevive)
                     .hasThreatOrRevenge(reactiveThreat)
-                    .safeLootAvailable(!activeRangedCombat
+                    .safeLootAvailable(!recallActive
+                            && !activeRangedCombat
                             && !combatWithTargets
                             && !ownerFar
                             && context.getTaskConfig().isCanPickUpLoot()
                             && context.getTaskConfig().isSearchLoot())
-                    .logisticsReady(LogisticsService.needsLogistics(context))
+                    .logisticsReady(!recallActive && LogisticsService.needsLogistics(context))
+                    .urgentRestock(!recallActive && !combatWithTargets && !reactiveThreat && LogisticsService.needsUrgentRestock(context))
                     .inventoryOccupancy(occupancy)
                     .hasActiveCommittedJob(committedWork)
                     .build();
 
             BrainBehavior selected = UtilityBrainArbiter.selectBestBehavior(utilityState, activeBehavior);
-            if (selected != BrainBehavior.SURVIVAL && isOverrideOnBackoff(selected, worldTime)) {
+            if ((selected != BrainBehavior.SURVIVAL || !immediateHazard) && isOverrideOnBackoff(selected, worldTime)) {
                 selected = BrainBehavior.ACTIVE_JOB;
             }
             boolean overridden = executeSelectedOverride(selected, bot);
             if (!overridden) {
-                recordOverrideFailure(selected, worldTime);
+                recordOverrideFailure(selected, worldTime, immediateHazard);
                 activeBehavior = BrainBehavior.ACTIVE_JOB;
-                boolean ownerTooFarForSupply = isOwnerFarAway(bot, 256.0D);
-                boolean canCooperate = !combatWithTargets
-                        && !immediateHazard
-                        && !ownerTooFarForSupply
-                        && context.getTaskConfig().isSquadCooperation();
-                boolean handlingExchange = canCooperate && SquadSupplyService.tickActiveExchange(context);
-                if (!handlingExchange) {
-                    IAutomatonJob current = jobs.get(activeJobId);
-                    if (current != null) {
-                        current.tick((IAutomatonContext) context);
-                    }
-                    if (canCooperate && worldTime - lastSquadSupplyScanTick >= SQUAD_SUPPLY_SCAN_INTERVAL_TICKS) {
-                        lastSquadSupplyScanTick = worldTime;
-                        SquadSupplyService.tickSquadSupply(context);
+                if (recallController.isActive() && recallController.tick(context)) {
+                } else {
+                    boolean ownerTooFarForSupply = isOwnerFarAway(bot, 256.0D);
+                    boolean canCooperate = !combatWithTargets
+                            && !immediateHazard
+                            && !ownerTooFarForSupply
+                            && context.getTaskConfig().isSquadCooperation();
+                    boolean handlingExchange = canCooperate && SquadSupplyService.tickActiveExchange(context);
+                    if (!handlingExchange) {
+                        IAutomatonJob current = jobs.get(activeJobId);
+                        if (current != null) {
+                            current.tick((IAutomatonContext) context);
+                        }
+                        if (canCooperate && worldTime - lastSquadSupplyScanTick >= SQUAD_SUPPLY_SCAN_INTERVAL_TICKS) {
+                            lastSquadSupplyScanTick = worldTime;
+                            SquadSupplyService.tickSquadSupply(context);
+                        }
                     }
                 }
             } else {
@@ -267,7 +298,7 @@ public class AutomatonBrain {
                 && activeBehavior == BrainBehavior.ACTIVE_JOB
                 && !immediateHazard
                 && context.getTaskConfig().isSquadCooperation()
-                && !(isCombatJob(activeJobId) && hasCombatTargetsInRange(bot))) {
+                && !cachedCombatTargetsInRange) {
             SquadSupplyService.tickActiveExchange(context);
         }
 
@@ -288,27 +319,44 @@ public class AutomatonBrain {
             }
         }
 
+        boolean inParkour = com.x4yi.automata.coordination.ParkourSlotCoordinator.isBotInActiveParkour(
+                bot.world.provider.getDimension(), entityId, worldTime);
+        com.x4yi.automata.movement.MovementIntent movementIntent = context.resolveMovementIntent();
         if ((bot.onGround || bot.isInWater())
                 && !bot.isSneaking()
                 && !bot.isOnLadder()
-                && !bot.isInActiveAquaticCombat()) {
-            boolean isBuilding = context.getBlackboard().isBuilderClaiming(entityId, worldTime);
+                && !inParkour
+                && !bot.isInActiveAquaticCombat()
+                && movementIntent != com.x4yi.automata.movement.MovementIntent.COMBAT_ENGAGE
+                && !context.getMovement().getConstructionSession().isActivelyConstructing()
+                && !context.getMovement().getLocomotionContext().isBotOnExposedLedge(bot, worldTime)
+                && !com.x4yi.automata.movement.GroundEdgeGuard.isNarrowElevatedStand(bot.world, bot.posX, bot.posY, bot.posZ)) {
+            boolean isBuilding = context.getBlackboard().isBuilderClaiming(entityId, worldTime)
+                    || context.getBlackboard().getBuilderElection().isActiveBuilder(entityId, worldTime);
             double[] sep = separationScratch;
+            double yieldRadiusSq = com.x4yi.automata.movement.construction.BuildYieldService.claimRadiusSq();
             if (!isBuilding && context.getBlackboard().computeYieldVector(
-                    entityId, bot.posX, bot.posY, bot.posZ, 7.84D, worldTime, sep)) {
-                double mag = Math.sqrt(sep[0] * sep[0] + sep[1] * sep[1]);
-                if (mag > 1e-4D) {
-                    double push = 0.065D;
-                    bot.motionX += (sep[0] / mag) * push;
-                    bot.motionZ += (sep[1] / mag) * push;
+                    entityId, bot.posX, bot.posY, bot.posZ, yieldRadiusSq, worldTime, sep)) {
+                if (com.x4yi.automata.movement.GroundEdgeGuard.findSafeLevelDirection(
+                        bot, sep[0], sep[1], com.x4yi.automata.movement.GroundEdgeGuard.SPACING_MAX_DROP_BLOCKS, sep)) {
+                    double mag = Math.sqrt(sep[0] * sep[0] + sep[1] * sep[1]);
+                    if (mag > 1e-4D) {
+                        double push = 0.095D;
+                        bot.motionX += (sep[0] / mag) * push;
+                        bot.motionZ += (sep[1] / mag) * push;
+                    }
                 }
             } else if (!isBuilding && AutomataConfig.allySeparationGap > 0.0D) {
                 context.computeAllySeparation(AutomataConfig.allySeparationGap, sep);
-                if (sep[0] != 0.0D || sep[1] != 0.0D) {
+                if ((sep[0] != 0.0D || sep[1] != 0.0D)
+                        && com.x4yi.automata.movement.GroundEdgeGuard.findSafeLevelDirection(
+                                bot, sep[0], sep[1], com.x4yi.automata.movement.GroundEdgeGuard.SPACING_MAX_DROP_BLOCKS, sep)) {
                     double mag = Math.sqrt(sep[0] * sep[0] + sep[1] * sep[1]);
-                    double push = Math.min(0.055D, 0.035D * mag);
-                    bot.motionX += (sep[0] / mag) * push;
-                    bot.motionZ += (sep[1] / mag) * push;
+                    if (mag > 1e-4D) {
+                        double push = Math.min(0.065D, 0.04D * mag);
+                        bot.motionX += (sep[0] / mag) * push;
+                        bot.motionZ += (sep[1] / mag) * push;
+                    }
                 }
             }
         }
@@ -316,6 +364,7 @@ public class AutomatonBrain {
         boolean survivalLockout = dodgingWave
                 || immediateHazard
                 || activeBehavior == BrainBehavior.SURVIVAL
+                || (activeBehavior == BrainBehavior.LOGISTICS && bot.getRevengeTarget() == null && bot.hurtTime <= 0)
                 || context.getRevivingTargetId() >= 0;
         long lastEngaged = context.getCombatTacticsState().lastEngagedTick;
         boolean recentlyEngaged = lastEngaged >= 0L
@@ -344,6 +393,7 @@ public class AutomatonBrain {
                 || bot.isEating()
                 || descriptorPace == MovementPace.FAST;
         long benchMoveStart = benchBrainStart != 0L ? System.nanoTime() : 0L;
+        context.getMovement().setConstructionIntent(resolveConstructionIntent(activeBehavior, activeJobId));
         context.getMovement().setPace(fastPace ? MovementPace.FAST : MovementPace.NORMAL);
         context.getMovement().tick(context.isUrgentMovement());
         if (benchMoveStart != 0L) {
@@ -358,6 +408,26 @@ public class AutomatonBrain {
                         System.nanoTime() - benchBrainStart);
             }
         }
+    }
+
+    private static com.x4yi.automata.movement.construction.ConstructionIntent resolveConstructionIntent(
+            BrainBehavior behavior,
+            ResourceLocation jobId) {
+        if (behavior == BrainBehavior.SURVIVAL) {
+            return com.x4yi.automata.movement.construction.ConstructionIntent.ESCAPE;
+        }
+        if (AutomatonBuiltInJobs.LUMBERJACK.equals(jobId)) {
+            return com.x4yi.automata.movement.construction.ConstructionIntent.REACH_TARGET;
+        }
+        if (AutomatonBuiltInJobs.GUARD.equals(jobId)
+                || AutomatonBuiltInJobs.AGGRESSIVE_GUARD.equals(jobId)) {
+            return com.x4yi.automata.movement.construction.ConstructionIntent.ESCORT;
+        }
+        if (AutomatonBuiltInJobs.EXCAVATION.equals(jobId)
+                || AutomatonBuiltInJobs.MINE.equals(jobId)) {
+            return com.x4yi.automata.movement.construction.ConstructionIntent.JOB_BUILD;
+        }
+        return com.x4yi.automata.movement.construction.ConstructionIntent.TRAVEL_SOLO;
     }
 
     private static boolean isEntityAliveById(net.minecraft.world.World world, int entityId) {
@@ -402,11 +472,11 @@ public class AutomatonBrain {
         return CombatJobSupport.findNearestTarget(context, bot.getPosition(), radius, null) != null;
     }
 
-    private boolean hasActiveRangedEngagement(EntityAutomaton bot) {
+    private boolean hasActiveRangedEngagement(EntityAutomaton bot, boolean combatTargetsKnown) {
         if (!com.x4yi.automata.ai.jobs.RangedCombatController.hasReadyRangedWeapon(bot)) {
             return false;
         }
-        if (bot.getRevengeTarget() != null && bot.getRevengeTarget().isEntityAlive()) {
+        if (combatTargetsKnown || (bot.getRevengeTarget() != null && bot.getRevengeTarget().isEntityAlive())) {
             return true;
         }
         int targetId = context.getCombatTacticsState().activeTargetId;
@@ -419,6 +489,9 @@ public class AutomatonBrain {
             }
         }
         double radius = Math.max(24.0D, context.getTaskConfig().getCombatRadius());
+        if (radius <= Math.max(16.0D, context.getTaskConfig().getCombatRadius())) {
+            return false;
+        }
         return CombatJobSupport.findNearestTarget(context, bot.getPosition(), radius, null) != null;
     }
 
@@ -427,12 +500,18 @@ public class AutomatonBrain {
     }
 
     void recordOverrideFailure(BrainBehavior behavior, long now) {
-        if (behavior == BrainBehavior.ACTIVE_JOB || behavior == BrainBehavior.SURVIVAL) {
+        recordOverrideFailure(behavior, now, false);
+    }
+
+    void recordOverrideFailure(BrainBehavior behavior, long now, boolean immediateHazard) {
+        if (behavior == BrainBehavior.ACTIVE_JOB || (behavior == BrainBehavior.SURVIVAL && immediateHazard)) {
             return;
         }
         int idx = behavior.ordinal();
-        if (++overrideFailures[idx] >= OVERRIDE_FAILURE_THRESHOLD) {
-            overrideBackoffUntil[idx] = now + OVERRIDE_BACKOFF_TICKS;
+        int threshold = behavior == BrainBehavior.SURVIVAL ? 2 : OVERRIDE_FAILURE_THRESHOLD;
+        long backoff = behavior == BrainBehavior.SURVIVAL ? 20L : OVERRIDE_BACKOFF_TICKS;
+        if (++overrideFailures[idx] >= threshold) {
+            overrideBackoffUntil[idx] = now + backoff;
             overrideFailures[idx] = 0;
         }
     }

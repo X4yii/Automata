@@ -47,6 +47,16 @@ final class CombatTargetingService {
             BlockPos center,
             double radius,
             @Nullable Predicate<EntityLivingBase> extraFilter) {
+        return findNearestTarget(ctx, center, radius, false, extraFilter);
+    }
+
+    @Nullable
+    static EntityLivingBase findNearestTarget(
+            AutomatonAIContext ctx,
+            BlockPos center,
+            double radius,
+            boolean hostileOnly,
+            @Nullable Predicate<EntityLivingBase> extraFilter) {
         EntityAutomaton bot = ctx.getAutomaton();
         long now = ctx.getWorldTime();
         boolean centeredOnBot = center.distanceSq(bot.posX, bot.posY, bot.posZ) <= 4.0D;
@@ -59,6 +69,7 @@ final class CombatTargetingService {
                 }
             } else if (isValidCombatCandidate(ctx, cached)
                     && cached.getDistanceSqToCenter(center) <= radiusSq
+                    && (!hostileOnly || EntityRelationClassifier.isHostileCandidate(cached, bot))
                     && (extraFilter == null || extraFilter.test(cached))) {
                 return cached;
             }
@@ -119,7 +130,9 @@ final class CombatTargetingService {
             if (candidate.getDistanceSqToCenter(center) > radiusSq) {
                 continue;
             }
-            if (!isValidCombatCandidate(ctx, candidate) || (extraFilter != null && !extraFilter.test(candidate))) {
+            if (!isValidCombatCandidate(ctx, candidate)
+                    || (hostileOnly && !EntityRelationClassifier.isHostileCandidate(candidate, bot))
+                    || (extraFilter != null && !extraFilter.test(candidate))) {
                 continue;
             }
             if (candidate.getEntityId() == tacticsState.unreachableEntityId && now < tacticsState.unreachableUntilTick) {

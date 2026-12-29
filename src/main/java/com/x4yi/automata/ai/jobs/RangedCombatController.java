@@ -108,13 +108,16 @@ public final class RangedCombatController {
                     return;
                 }
             }
-            ctx.stopNavigation();
+            ctx.getMovement().pausePathForCombatStrafe();
             float fwd = distSq < 100.0D ? -0.95F : 0.0F;
             MeleeCombatController.applyCombatStrafe(ctx, bot, target, state, fwd, state.strafeDir * 0.75F, true, now);
             return;
         }
 
-        ctx.stopNavigation();
+        if (state.obstructedTicks > 24 && ctx.getMovement().hasActivePath()) {
+            return;
+        }
+        ctx.getMovement().pausePathForCombatStrafe();
         if (distSq < 100.0D) {
             MeleeCombatController.applyCombatStrafe(ctx, bot, target, state, -0.95F, state.strafeDir * 0.70F, true, now);
         } else if (profile.getStyle() == WeaponCombatProfile.WeaponCombatStyle.BOOMERANG_SKIRMISHER && distSq > 484.0D) {

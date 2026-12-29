@@ -1,7 +1,8 @@
 package com.x4yi.automata.ai.jobs;
 
+import javax.annotation.Nullable;
+
 import net.minecraft.entity.EntityLivingBase;
-import net.minecraft.entity.monster.IMob;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
@@ -11,14 +12,32 @@ import com.x4yi.automata.ai.IAutomatonJob;
 import com.x4yi.automata.api.AutomataAPI;
 import com.x4yi.automata.api.AutomatonBuiltInJobs;
 import com.x4yi.automata.api.IAutomatonContext;
+import com.x4yi.automata.config.AutomataConfig;
 import com.x4yi.automata.coordination.SquadBlackboard;
 import com.x4yi.automata.entity.EntityAutomaton;
 
 public class GuardJob implements IAutomatonJob {
 
+    private static final long RECENT_ENGAGED_WINDOW_TICKS = 40L;
+    private static final double OWNER_ATTACKER_PRIORITY_WEIGHT = 0.25D;
+    private static final long OWNER_ATTACKER_PRIORITY_TTL_TICKS = 40L;
+    private static final double REVIVE_ALERT_MAX_DIST_SQ = 2304.0D;
+
+    @Nullable
+    private BlockPos fallbackAnchor;
+
+    protected boolean isAggressive() {
+        return false;
+    }
+
     @Override
     public ResourceLocation getJobId() {
         return AutomatonBuiltInJobs.GUARD;
+    }
+
+    @Override
+    public void onStop(IAutomatonContext publicCtx) {
+        fallbackAnchor = null;
     }
 
     @Override
@@ -27,66 +46,81 @@ public class GuardJob implements IAutomatonJob {
         EntityAutomaton bot = ctx.getAutomaton();
         long now = ctx.getWorldTime();
         long lastEngaged = ctx.getCombatTacticsState().lastEngagedTick;
-        boolean recentlyEngaged = lastEngaged >= 0L && now >= lastEngaged && (now - lastEngaged) <= 40L;
+        boolean recentlyEngaged = lastEngaged >= 0L && now >= lastEngaged && (now - lastEngaged) <= RECENT_ENGAGED_WINDOW_TICKS;
         if (ctx.getCombatTacticsState().activeTargetId >= 0
                 || recentlyEngaged
                 || bot.getRevengeTarget() != null) {
             return true;
         }
-        BlockPos pos1 = ctx.getTaskConfig().getPos1();
-        if (pos1 != null) {
-            return bot.getDistanceSqToCenter(pos1) > 144.0D;
+        double commitDistSq = AutomataConfig.guardOwnerCommitDistBlocks * AutomataConfig.guardOwnerCommitDistBlocks;
+        EntityPlayer owner = resolveOwnerInSameDimension(ctx, bot);
+        if (owner != null) {
+            return bot.getDistanceSq(owner) > commitDistSq;
         }
-        if (bot.getOwnerUuid() != null) {
-            EntityPlayer owner = ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid());
-            if (owner != null && bot.getDistanceSq(owner) > 144.0D) {
-                return true;
-            }
-        }
-        return false;
+        return fallbackAnchor != null && bot.getDistanceSqToCenter(fallbackAnchor) > commitDistSq;
     }
 
     @Override
     public void tick(IAutomatonContext publicCtx) {
         AutomatonAIContext ctx = AutomataAPI.requireInternalContext(publicCtx);
         EntityAutomaton bot = ctx.getAutomaton();
-        EntityPlayer owner = bot.getOwnerUuid() != null
-                ? ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid())
-                : null;
+        EntityPlayer owner = resolveOwnerInSameDimension(ctx, bot);
 
-        BlockPos pos1 = ctx.getTaskConfig().getPos1();
-        BlockPos anchor = pos1 != null ? pos1 : (owner != null ? owner.getPosition() : bot.getPosition());
-        EntityPlayer escortOwner = pos1 != null ? null : owner;
+        BlockPos anchor;
+        if (owner != null) {
+            fallbackAnchor = null;
+            anchor = owner.getPosition();
+        } else {
+            if (fallbackAnchor == null) {
+                fallbackAnchor = bot.getPosition().toImmutable();
+            }
+            anchor = fallbackAnchor;
+        }
+
         double radius = ctx.getTaskConfig().getCombatRadius();
         CombatJobSupport.setCombatLeash(ctx, anchor, radius);
 
+        boolean aggressive = isAggressive();
         EntityLivingBase ownerAttacker = owner != null ? owner.getRevengeTarget() : null;
         if (ownerAttacker != null
                 && CombatJobSupport.isValidCombatCandidate(ctx, ownerAttacker)
                 && ownerAttacker.getDistanceSqToCenter(anchor) <= radius * radius) {
             if (ctx.getTaskConfig().isSquadCooperation()) {
                 ctx.getBlackboard().reportPriorityTarget(
-                        bot.getEntityId(), ownerAttacker.getEntityId(), 0.25D, ctx.getWorldTime(), 40L);
+                        bot.getEntityId(), ownerAttacker.getEntityId(), OWNER_ATTACKER_PRIORITY_WEIGHT, ctx.getWorldTime(), OWNER_ATTACKER_PRIORITY_TTL_TICKS);
             }
-            CombatJobSupport.engageTarget(ctx, ownerAttacker, false);
+            CombatJobSupport.engageTarget(ctx, ownerAttacker, aggressive);
             return;
         }
 
-        EntityLivingBase target = CombatJobSupport.findNearestTarget(
-                ctx, anchor, radius, candidate -> EntityRelationClassifier.isHostileCandidate(candidate, bot));
+        EntityLivingBase target = aggressive
+                ? CombatJobSupport.findNearestTarget(ctx, anchor, radius, null)
+                : CombatJobSupport.findNearestHostileTarget(ctx, anchor, radius);
         if (target != null) {
-            CombatJobSupport.engageTarget(ctx, target, false);
+            CombatJobSupport.engageTarget(ctx, target, aggressive);
         } else {
             CombatJobSupport.clearActiveTarget(ctx, bot);
             SquadBlackboard.ReviveAlert reviveAlert = ctx.getTaskConfig().isSquadCooperation()
                     ? ctx.getBlackboard().findNearestActiveReviveAlert(
-                            bot.getEntityId(), bot.getPosition(), 2304.0D, ctx.getWorldTime())
+                            bot.getEntityId(), bot.getPosition(), REVIVE_ALERT_MAX_DIST_SQ, ctx.getWorldTime())
                     : null;
             if (reviveAlert != null) {
-                CombatJobSupport.escortOwnerOrAnchor(ctx, null, reviveAlert.pos(), false);
+                CombatJobSupport.escortOwnerOrAnchor(ctx, null, reviveAlert.pos(), aggressive);
             } else {
-                CombatJobSupport.escortOwnerOrAnchor(ctx, escortOwner, pos1, false);
+                CombatJobSupport.escortOwnerOrAnchor(ctx, owner, owner == null ? anchor : null, aggressive);
             }
         }
+    }
+
+    @Nullable
+    private static EntityPlayer resolveOwnerInSameDimension(AutomatonAIContext ctx, EntityAutomaton bot) {
+        if (bot.getOwnerUuid() == null) {
+            return null;
+        }
+        EntityPlayer owner = ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid());
+        if (owner == null || !owner.isEntityAlive() || owner.dimension != bot.dimension) {
+            return null;
+        }
+        return owner;
     }
 }

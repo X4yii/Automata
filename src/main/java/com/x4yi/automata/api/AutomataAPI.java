@@ -26,6 +26,7 @@ import com.x4yi.automata.ai.jobs.IdleJob;
 import com.x4yi.automata.ai.jobs.LumberjackJob;
 import com.x4yi.automata.ai.jobs.MineJob;
 import com.x4yi.automata.ai.jobs.RoamJob;
+import com.x4yi.automata.ai.jobs.TunnelJob;
 import com.x4yi.automata.movement.MovementPace;
 
 public final class AutomataAPI {
@@ -97,95 +98,40 @@ public final class AutomataAPI {
         if (initialized) {
             return;
         }
-        registerBuiltIn(
-                AutomatonBuiltInJobs.IDLE,
-                MovementPace.NORMAL,
-                false,
-                false,
-                0,
-                null,
-                IdleJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.EXCAVATION,
-                MovementPace.NORMAL,
-                true,
-                false,
-                0,
-                EquipmentSelector::isExcavationTool,
-                ExcavationJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.MINE,
-                MovementPace.NORMAL,
-                true,
-                false,
-                0,
-                EquipmentSelector::isPickaxe,
-                MineJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.LUMBERJACK,
-                MovementPace.NORMAL,
-                true,
-                false,
-                0,
-                EquipmentSelector::isAxe,
-                LumberjackJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.FARMER,
-                MovementPace.NORMAL,
-                true,
-                false,
-                0,
-                EquipmentSelector::isHoe,
-                FarmerJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.GUARD,
-                MovementPace.FAST,
-                false,
-                true,
-                2,
-                EquipmentSelector::isCombatWeapon,
-                GuardJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.AGGRESSIVE_GUARD,
-                MovementPace.FAST,
-                false,
-                true,
-                2,
-                EquipmentSelector::isCombatWeapon,
-                AggressiveGuardJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.COURIER,
-                MovementPace.NORMAL,
-                false,
-                false,
-                0,
-                null,
-                CourierJob::new);
-        registerBuiltIn(
-                AutomatonBuiltInJobs.ROAM,
-                MovementPace.NORMAL,
-                false,
-                true,
-                2,
-                EquipmentSelector::isCombatWeapon,
-                RoamJob::new);
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.IDLE, IdleJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(false).usesChests(false, false));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.EXCAVATION, ExcavationJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(true).toolMatcher(EquipmentSelector::isExcavationTool)
+                .usesArea(true, true).usesChests(true, false).hasCompletionBehavior(true));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.MINE, MineJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(true).toolMatcher(EquipmentSelector::isPickaxe)
+                .usesArea(false, false).usesChests(true, false));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.LUMBERJACK, LumberjackJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(true).toolMatcher(EquipmentSelector::isAxe)
+                .usesArea(true, false).usesChests(true, false).hasCompletionBehavior(true));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.FARMER, FarmerJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(true).toolMatcher(EquipmentSelector::isHoe)
+                .usesArea(true, true).usesChests(true, false));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.GUARD, GuardJob::new)
+                .movementPace(MovementPace.FAST).logisticsEligible(true).combat(true).decisionIntervalTicks(2)
+                .toolMatcher(EquipmentSelector::isCombatWeapon).usesChests(true, false).usesCombatRadius(true));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.AGGRESSIVE_GUARD, AggressiveGuardJob::new)
+                .movementPace(MovementPace.FAST).logisticsEligible(true).combat(true).decisionIntervalTicks(2)
+                .toolMatcher(EquipmentSelector::isCombatWeapon).usesChests(true, false).usesCombatRadius(true));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.COURIER, CourierJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(false)
+                .usesChests(true, true).hasCompletionBehavior(true));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.ROAM, RoamJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(true).combat(true).decisionIntervalTicks(2)
+                .toolMatcher(EquipmentSelector::isCombatWeapon)
+                .usesArea(true, true).usesChests(true, false).usesCombatRadius(true));
+        registerBuiltIn(JobDescriptor.builder(AutomatonBuiltInJobs.TUNNEL, TunnelJob::new)
+                .movementPace(MovementPace.NORMAL).logisticsEligible(true).toolMatcher(EquipmentSelector::isPickaxe)
+                .usesArea(false, false).usesChests(true, false).hasCompletionBehavior(true));
         initialized = true;
     }
 
-    private static void registerBuiltIn(
-            ResourceLocation id,
-            MovementPace pace,
-            boolean logisticsEligible,
-            boolean combat,
-            int decisionIntervalTicks,
-            @Nullable java.util.function.Predicate<ItemStack> toolMatcher,
-            java.util.function.Supplier<com.x4yi.automata.ai.IAutomatonJob> factory) {
-        JOB_REGISTRY.register(JobDescriptor.builder(id, factory)
-                .movementPace(pace)
-                .logisticsEligible(logisticsEligible)
-                .combat(combat)
-                .decisionIntervalTicks(decisionIntervalTicks)
-                .toolMatcher(toolMatcher)
-                .build());
+    private static void registerBuiltIn(JobDescriptor.Builder builder) {
+        JOB_REGISTRY.register(builder.build());
     }
 }

@@ -46,33 +46,6 @@ public final class InventoryManagerService {
     }
 
     public static void autoEquipOffhandUtility(EntityAutomaton bot) {
-        if (!bot.getHeldItemOffhand().isEmpty()) {
-            return;
-        }
-        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
-        int shieldIdx = -1;
-        for (int i = 0; i < inv.getSlots(); i++) {
-            ItemStack s = inv.getStackInSlot(i);
-            if (s.isEmpty()) {
-                continue;
-            }
-            if (s.getItem() == Items.TOTEM_OF_UNDYING) {
-                ItemStack extracted = inv.extractItem(i, 1, false);
-                if (!extracted.isEmpty()) {
-                    bot.setHeldItem(EnumHand.OFF_HAND, extracted);
-                    return;
-                }
-            }
-            if (shieldIdx < 0 && EquipmentSelector.isShieldItem(s)) {
-                shieldIdx = i;
-            }
-        }
-        if (shieldIdx >= 0) {
-            ItemStack extracted = inv.extractItem(shieldIdx, 1, false);
-            if (!extracted.isEmpty()) {
-                bot.setHeldItem(EnumHand.OFF_HAND, extracted);
-            }
-        }
         long worldTime = bot.world != null ? bot.world.getTotalWorldTime() : 0L;
         OffhandPolicy.applyOffhand(bot, false, worldTime);
     }
@@ -89,7 +62,7 @@ public final class InventoryManagerService {
                 bot.getHealthRatio(),
                 nearbyEnemies,
                 bot.getRevengeTarget() != null,
-                LogisticsService.isMostlyFull(bot.getInventory().getMainInventory()))) {
+                LogisticsService.isMostlyFull(bot.getInventory().getCombinedInventory()))) {
             return false;
         }
         List<EntityItem> drops = bot.world.getEntitiesWithinAABB(
@@ -151,7 +124,10 @@ public final class InventoryManagerService {
             return true;
         }
         if (stack.getItem() instanceof ItemFood) {
-            return bot.getHunger() < 16.0F;
+            if (com.x4yi.automata.inventory.AutomatonInventory.scoreFood(stack) <= 0.0F) {
+                return false;
+            }
+            return bot.getHunger() < 16.0F || LogisticsService.countFoodItems(bot) < 8;
         }
         return cfg.isAllowScaffolding() && stack.getItem() instanceof ItemBlock;
     }
@@ -216,10 +192,7 @@ public final class InventoryManagerService {
 
             for (int i = 0; i < inv.getSlots(); i++) {
                 ItemStack candidate = inv.getStackInSlot(i);
-                if (candidate.isEmpty() || !(candidate.getItem() instanceof ItemArmor armor)) {
-                    continue;
-                }
-                if (armor.armorType != slot) {
+                if (candidate.isEmpty() || !LogisticsService.isArmorForSlot(candidate, slot, bot)) {
                     continue;
                 }
                 float score = EquipmentSelector.getArmorScore(candidate);
@@ -258,8 +231,8 @@ public final class InventoryManagerService {
         }
         boolean keptFood = false;
         boolean keptBlock = false;
-        boolean keptWaterBucket = bot.getHeldItemMainhand().getItem() == Items.WATER_BUCKET
-                || bot.getHeldItemOffhand().getItem() == Items.WATER_BUCKET;
+        boolean keptWaterBucket = com.x4yi.automata.compat.ModdedCapabilityHelper.isWaterContainer(bot.getHeldItemMainhand())
+                || com.x4yi.automata.compat.ModdedCapabilityHelper.isWaterContainer(bot.getHeldItemOffhand());
         for (int i = 0; i < main.getSlots(); i++) {
             ItemStack stack = main.getStackInSlot(i);
             if (stack.isEmpty()) {
@@ -267,8 +240,8 @@ public final class InventoryManagerService {
             }
             boolean isFood = com.x4yi.automata.inventory.AutomatonInventory.scoreFood(stack) > 0.0F;
             boolean isBlock = cfg.isAllowScaffolding()
-                    && com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(stack);
-            boolean isWaterBucket = stack.getItem() == Items.WATER_BUCKET;
+                    && com.x4yi.automata.movement.construction.ScaffoldPolicy.isValidScaffoldBlock(stack);
+            boolean isWaterBucket = com.x4yi.automata.compat.ModdedCapabilityHelper.isWaterContainer(stack);
             boolean keep = BotInventoryPolicy.shouldKeepItem(
                     stack,
                     cfg.getJobId(),

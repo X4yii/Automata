@@ -399,11 +399,7 @@ public final class SquadSupplyService {
         if (SpartanWeaponryCompat.isBoomerang(stack) || SpartanWeaponryCompat.isThrowableWeapon(stack)) {
             return SpartanWeaponryCompat.getRemainingThrowingAmmo(stack) > 0 ? 5.0D : -1.0D;
         }
-        double dmg = 1.0D;
-        for (AttributeModifier mod : stack.getAttributeModifiers(EntityEquipmentSlot.MAINHAND)
-                .get(SharedMonsterAttributes.ATTACK_DAMAGE.getName())) {
-            dmg += mod.getAmount();
-        }
+        double dmg = EquipmentSelector.getAttackDamage(stack);
         if (EquipmentSelector.isCombatWeapon(stack)) {
             double attacksPerSec = Math.max(0.5D, 4.0D + SpartanWeaponryCompat.getAttackSpeedModifier(stack));
             double dpsFactor = 0.55D + Math.min(2.4D, attacksPerSec * 0.30D);
@@ -421,19 +417,48 @@ public final class SquadSupplyService {
                 || !stack.getItem().getRegistryName().getPath().toLowerCase(Locale.ROOT).contains("explosive");
     }
 
-    private static List<WeaponEntry> collectWeapons(EntityAutomaton bot) {
-        List<WeaponEntry> list = new ArrayList<>();
-        ItemStack main = bot.getHeldItemMainhand();
-        double mainScore = scoreWeapon(main);
-        if (mainScore > 0.0D) {
-            list.add(new WeaponEntry(-1, mainScore));
+    private static boolean hasFreeSlot(EntityAutomaton bot) {
+        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
+        for (int i = 0; i < inv.getSlots(); i++) {
+            if (inv.getStackInSlot(i).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isDedicatedCombatWeapon(ItemStack stack) {
+        return !stack.isEmpty() && !(stack.getItem() instanceof net.minecraft.item.ItemTool) && scoreWeapon(stack) > 0.0D;
+    }
+
+    private static boolean hasRangedWeapon(EntityAutomaton bot, boolean crossbow) {
+        ItemStack held = bot.getHeldItemMainhand();
+        if (crossbow ? SpartanWeaponryCompat.isCrossbow(held)
+                : (EquipmentSelector.isBowItem(held) && !SpartanWeaponryCompat.isCrossbow(held))) {
+            return true;
         }
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack s = inv.getStackInSlot(i);
-            double score = scoreWeapon(s);
-            if (score > 0.0D) {
-                list.add(new WeaponEntry(i, score));
+            if (crossbow ? SpartanWeaponryCompat.isCrossbow(s)
+                    : (EquipmentSelector.isBowItem(s) && !SpartanWeaponryCompat.isCrossbow(s))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<WeaponEntry> collectWeapons(EntityAutomaton bot) {
+        List<WeaponEntry> list = new ArrayList<>();
+        ItemStack main = bot.getHeldItemMainhand();
+        if (isDedicatedCombatWeapon(main)) {
+            list.add(new WeaponEntry(-1, scoreWeapon(main)));
+        }
+        IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
+        for (int i = 0; i < inv.getSlots(); i++) {
+            ItemStack s = inv.getStackInSlot(i);
+            if (isDedicatedCombatWeapon(s)) {
+                list.add(new WeaponEntry(i, scoreWeapon(s)));
             }
         }
         return list;
@@ -505,7 +530,7 @@ public final class SquadSupplyService {
     private static final class WorstWeaponRule implements SupplyRule {
         @Override
         public boolean canSupply(IAutomatonContext ctx, EntityAutomaton giver, EntityAutomaton receiver) {
-            return collectWeapons(giver).size() >= 2 && collectWeapons(receiver).isEmpty();
+            return hasFreeSlot(receiver) && collectWeapons(giver).size() >= 2 && collectWeapons(receiver).isEmpty();
         }
 
         @Override
@@ -525,6 +550,9 @@ public final class SquadSupplyService {
 
         @Override
         public boolean canSupply(IAutomatonContext ctx, EntityAutomaton giver, EntityAutomaton receiver) {
+            if (!hasFreeSlot(receiver)) {
+                return false;
+            }
             int giverFood = countMatching(giver, HEALTHY_FOOD);
             if (giverFood < MIN_FOOD_TO_SHARE) {
                 return false;
@@ -545,20 +573,36 @@ public final class SquadSupplyService {
     private static final class AmmoShareRule implements SupplyRule {
         @Override
         public boolean canSupply(IAutomatonContext ctx, EntityAutomaton giver, EntityAutomaton receiver) {
-            boolean receiverHasBow = EquipmentSelector.isBowItem(receiver.getHeldItemMainhand())
-                    && !SpartanWeaponryCompat.isCrossbow(receiver.getHeldItemMainhand());
-            return receiverHasBow
+            if (!hasFreeSlot(receiver)) {
+                return false;
+            }
+            if (hasRangedWeapon(receiver, false)
                     && countMatching(giver, SquadSupplyService::isSafeArrow) > 16
-                    && countMatching(receiver, SquadSupplyService::isSafeArrow) < MIN_ARROWS_TO_KEEP;
+                    && countMatching(receiver, SquadSupplyService::isSafeArrow) < MIN_ARROWS_TO_KEEP) {
+                return true;
+            }
+            return hasRangedWeapon(receiver, true)
+                    && countMatching(giver, SpartanWeaponryCompat::isBoltItem) > 16
+                    && countMatching(receiver, SpartanWeaponryCompat::isBoltItem) < MIN_ARROWS_TO_KEEP;
         }
 
         @Override
         public List<ItemStack> extractSupply(IAutomatonContext ctx, EntityAutomaton giver, EntityAutomaton receiver) {
-            int giverArrows = countMatching(giver, SquadSupplyService::isSafeArrow);
-            int shareCount = computeAmmoShareAmount(giverArrows);
-            return shareCount > 0
-                    ? extractMatchingItems(giver, SquadSupplyService::isSafeArrow, shareCount)
-                    : Collections.emptyList();
+            if (hasRangedWeapon(receiver, false)
+                    && countMatching(receiver, SquadSupplyService::isSafeArrow) < MIN_ARROWS_TO_KEEP) {
+                int shareCount = computeAmmoShareAmount(countMatching(giver, SquadSupplyService::isSafeArrow));
+                if (shareCount > 0) {
+                    return extractMatchingItems(giver, SquadSupplyService::isSafeArrow, shareCount);
+                }
+            }
+            if (hasRangedWeapon(receiver, true)
+                    && countMatching(receiver, SpartanWeaponryCompat::isBoltItem) < MIN_ARROWS_TO_KEEP) {
+                int shareCount = computeAmmoShareAmount(countMatching(giver, SpartanWeaponryCompat::isBoltItem));
+                if (shareCount > 0) {
+                    return extractMatchingItems(giver, SpartanWeaponryCompat::isBoltItem, shareCount);
+                }
+            }
+            return Collections.emptyList();
         }
     }
 
@@ -568,8 +612,42 @@ public final class SquadSupplyService {
             if (ctx.getTaskConfig().getSavingChest() != null) {
                 return false;
             }
-            return LogisticsService.getInventoryOccupancyRatio(giver.getInventory().getMainInventory()) >= FULL_SHARE_OCCUPANCY
-                    && LogisticsService.getInventoryOccupancyRatio(receiver.getInventory().getMainInventory()) <= RECEIVER_MAX_OCCUPANCY;
+            if (LogisticsService.getInventoryOccupancyRatio(giver.getInventory().getMainInventory()) < FULL_SHARE_OCCUPANCY
+                    || LogisticsService.getInventoryOccupancyRatio(receiver.getInventory().getMainInventory()) > RECEIVER_MAX_OCCUPANCY) {
+                return false;
+            }
+            return hasAnyTransferableSurplus(ctx, giver);
+        }
+
+        private boolean hasAnyTransferableSurplus(IAutomatonContext ctx, EntityAutomaton giver) {
+            IItemHandlerModifiable main = giver.getInventory().getMainInventory();
+            AutomatonTaskConfig cfg = ctx.getTaskConfig();
+            boolean keptFood = false;
+            boolean keptBlock = false;
+            for (int i = 0; i < main.getSlots(); i++) {
+                ItemStack stack = main.getStackInSlot(i);
+                if (stack.isEmpty()) {
+                    continue;
+                }
+                boolean isFood = AutomatonInventory.scoreFood(stack) > 0.0F;
+                boolean isBlock = stack.getItem() instanceof ItemBlock;
+                boolean keep = InventoryManagerService.shouldKeepItem(
+                        stack, cfg.getJobId(), cfg.isAllowScaffolding(), isFood && !keptFood, isBlock && !keptBlock)
+                        || scoreWeapon(stack) > 0.0D
+                        || stack.getItem() == Items.WATER_BUCKET
+                        || stack.getItem() instanceof ItemArrow
+                        || SpartanWeaponryCompat.isBoltItem(stack);
+                if (isFood && !keptFood) {
+                    keptFood = true;
+                }
+                if (isBlock && !keptBlock) {
+                    keptBlock = true;
+                }
+                if (!keep) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override
@@ -584,7 +662,7 @@ public final class SquadSupplyService {
                 if (stack.isEmpty()) {
                     continue;
                 }
-                boolean isFood = stack.getItem() instanceof ItemFood;
+                boolean isFood = AutomatonInventory.scoreFood(stack) > 0.0F;
                 boolean isBlock = stack.getItem() instanceof ItemBlock;
                 boolean keep = InventoryManagerService.shouldKeepItem(
                         stack,
@@ -594,7 +672,8 @@ public final class SquadSupplyService {
                         isBlock && !keptBlock)
                         || scoreWeapon(stack) > 0.0D
                         || stack.getItem() == Items.WATER_BUCKET
-                        || stack.getItem() instanceof ItemArrow;
+                        || stack.getItem() instanceof ItemArrow
+                        || SpartanWeaponryCompat.isBoltItem(stack);
                 if (isFood && !keptFood) {
                     keptFood = true;
                 }

@@ -255,7 +255,9 @@ public final class AerialCombatController {
         int ty = MathHelper.floor(target.posY);
         int tz = MathHelper.floor(target.posZ);
         int requiredAirBelow = target.motionY < AIRBORNE_FALL_MOTION_THRESHOLD ? 3 : 2;
-        if (target.motionY < AIRBORNE_FALL_MOTION_THRESHOLD && target.fallDistance >= DIVING_FLYER_MAX_FALL_DIST) {
+        if (target.motionY < AIRBORNE_FALL_MOTION_THRESHOLD
+                && target.fallDistance >= 6.0F
+                && Math.hypot(target.motionX, target.motionZ) < 0.25D) {
             return false;
         }
         for (int drop = 1; drop <= requiredAirBelow; drop++) {

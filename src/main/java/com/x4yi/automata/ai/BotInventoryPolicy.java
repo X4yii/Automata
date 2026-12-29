@@ -16,7 +16,7 @@ import com.x4yi.automata.api.JobDescriptor;
 import com.x4yi.automata.compat.ModdedWeaponCompat;
 import com.x4yi.automata.compat.SpartanWeaponryCompat;
 import com.x4yi.automata.compat.flight.FlightProviderRegistry;
-import com.x4yi.automata.movement.BlockPlacementService;
+import com.x4yi.automata.movement.construction.ScaffoldPolicy;
 
 public final class BotInventoryPolicy {
 
@@ -35,12 +35,13 @@ public final class BotInventoryPolicy {
         if (isFirstFoodStack && com.x4yi.automata.inventory.AutomatonInventory.scoreFood(stack) > 0.0F) {
             return true;
         }
-        if (isFirstWaterBucket && stack.getItem() == Items.WATER_BUCKET) {
+        if (isFirstWaterBucket && com.x4yi.automata.compat.ModdedCapabilityHelper.isWaterContainer(stack)) {
             return true;
         }
-        if (stack.getItem() instanceof ItemTool
-                || EquipmentSelector.isCombatWeapon(stack)
-                || EquipmentSelector.isShieldItem(stack)
+        if (stack.getItem() instanceof ItemTool || EquipmentSelector.isCombatWeapon(stack)) {
+            return EquipmentSelector.hasSafeDurability(stack);
+        }
+        if (EquipmentSelector.isShieldItem(stack)
                 || FlightProviderRegistry.isFlightItem(stack)
                 || stack.getItem() instanceof ItemArrow
                 || SpartanWeaponryCompat.isBoltItem(stack)
@@ -53,19 +54,25 @@ public final class BotInventoryPolicy {
         }
         JobDescriptor descriptor = AutomataAPI.getJob(jobId);
         if (descriptor != null && descriptor.matchesTool(stack)) {
-            return true;
+            return EquipmentSelector.hasSafeDurability(stack);
         }
         if (AutomatonBuiltInJobs.FARMER.equals(jobId)) {
-            if (stack.getItem() instanceof ItemHoe || stack.getItem() instanceof IPlantable) {
+            if (stack.getItem() instanceof ItemHoe
+                    || stack.getItem() instanceof IPlantable
+                    || stack.getItem() == Items.REEDS
+                    || (stack.getItem() instanceof net.minecraft.item.ItemBlock ib
+                            && ib.getBlock() instanceof IPlantable)) {
                 return true;
             }
         }
         if (AutomatonBuiltInJobs.LUMBERJACK.equals(jobId)
-                && JobBlockSupport.matchesOreDict(stack, "treeSapling")) {
+                && (JobBlockSupport.matchesOreDict(stack, "treeSapling")
+                        || (stack.getItem() instanceof net.minecraft.item.ItemBlock ib
+                                && ib.getBlock() instanceof IPlantable))) {
             return true;
         }
         return allowScaffolding
                 && isFirstScaffoldStack
-                && BlockPlacementService.isValidScaffoldBlock(stack);
+                && ScaffoldPolicy.isValidScaffoldBlock(stack);
     }
 }

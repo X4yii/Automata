@@ -43,7 +43,12 @@ public final class TacticalUtilityController {
             } else if (now - ctx.getWaterDropPlacedTick() >= 2L
                     && (bot.onGround || bot.isInWater())
                     && bot.getDistanceSqToCenter(activeDrop) <= 20.25D) {
-                if (bot.world.getBlockState(activeDrop).getMaterial() == net.minecraft.block.material.Material.WATER
+                net.minecraft.block.state.IBlockState dropState = bot.world.getBlockState(activeDrop);
+                boolean isSourceWater = dropState.getMaterial() == net.minecraft.block.material.Material.WATER
+                        && (!dropState.getPropertyKeys().contains(net.minecraft.block.BlockLiquid.LEVEL)
+                                || dropState.getValue(net.minecraft.block.BlockLiquid.LEVEL) == 0);
+                if (isSourceWater
+                        && com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(ctx.getWorld(), bot, activeDrop)
                         && swapBucketItem(bot, Items.BUCKET, Items.WATER_BUCKET)) {
                     bot.world.setBlockToAir(activeDrop);
                     bot.swingArm(EnumHand.MAIN_HAND);
@@ -85,13 +90,61 @@ public final class TacticalUtilityController {
                 break;
             }
         }
-        if (waterPos == null || !swapBucketItem(bot, Items.WATER_BUCKET, Items.BUCKET)) {
+        if (waterPos == null
+                || !com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(ctx.getWorld(), bot, waterPos)
+                || !swapBucketItem(bot, Items.WATER_BUCKET, Items.BUCKET)) {
             return false;
         }
         ctx.getMovement().snapLook(bot.rotationYaw, 90.0F);
         bot.world.setBlockState(waterPos, net.minecraft.init.Blocks.FLOWING_WATER.getDefaultState(), 11);
         bot.fallDistance = 0.0F;
         bot.motionY = Math.max(bot.motionY, -0.08D);
+        bot.swingArm(EnumHand.MAIN_HAND);
+        bot.world.playSound(
+                null, bot.posX, bot.posY, bot.posZ,
+                SoundEvents.ITEM_BUCKET_EMPTY, SoundCategory.NEUTRAL, 0.7F, 1.0F);
+        ctx.setActiveWaterDrop(waterPos, now);
+        return true;
+    }
+
+    public static boolean trySelfExtinguishWithWaterBucket(AutomatonAIContext ctx) {
+        EntityAutomaton bot = ctx.getAutomaton();
+        if (!bot.isBurning()
+                || !bot.onGround
+                || bot.isInWater()
+                || bot.isInLava()
+                || bot.isPotionActive(net.minecraft.init.MobEffects.FIRE_RESISTANCE)
+                || bot.world.provider.doesWaterVaporize()) {
+            return false;
+        }
+        long now = ctx.getWorldTime();
+        if (ctx.getActiveWaterDropPos() != null || now - ctx.getWaterDropPlacedTick() < 20L) {
+            return false;
+        }
+        if (com.x4yi.automata.movement.HazardBlockClassifier.isBotInDangerousFluidOrFire(bot)) {
+            BlockPos feet = bot.getPosition();
+            if (bot.world.getBlockState(feet).getMaterial().isLiquid()) {
+                return false;
+            }
+        }
+        BlockPos waterPos = bot.getPosition();
+        if (!bot.world.isBlockLoaded(waterPos)) {
+            return false;
+        }
+        net.minecraft.block.state.IBlockState state = bot.world.getBlockState(waterPos);
+        if (state.getMaterial().isLiquid()
+                || (!bot.world.isAirBlock(waterPos) && !state.getBlock().isReplaceable(bot.world, waterPos))) {
+            return false;
+        }
+        if (!com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(ctx.getWorld(), bot, waterPos)) {
+            return false;
+        }
+        if (!swapBucketItem(bot, Items.WATER_BUCKET, Items.BUCKET)) {
+            return false;
+        }
+        ctx.getMovement().snapLook(bot.rotationYaw, 85.0F);
+        bot.world.setBlockState(waterPos, net.minecraft.init.Blocks.FLOWING_WATER.getDefaultState(), 11);
+        bot.extinguish();
         bot.swingArm(EnumHand.MAIN_HAND);
         bot.world.playSound(
                 null, bot.posX, bot.posY, bot.posZ,
@@ -341,7 +394,9 @@ public final class TacticalUtilityController {
             return false;
         }
         state.lastConsumableDrinkTick = now;
-        ItemStack result = stack.getItem().onItemUseFinish(stack, bot.world, bot);
+        ItemStack result = bot.world instanceof net.minecraft.world.WorldServer ws
+                ? com.x4yi.automata.world.FakePlayerService.consumeFoodLikePlayer(ws, bot, stack)
+                : stack.getItem().onItemUseFinish(stack, bot.world, bot);
         if (!result.isEmpty()) {
             ItemStack remainder = inv.insertItem(slot, result, false);
             for (int i = 0; i < inv.getSlots() && !remainder.isEmpty(); i++) {
@@ -357,9 +412,19 @@ public final class TacticalUtilityController {
 
     private static boolean hasNegativePotionEffect(EntityAutomaton bot) {
         for (PotionEffect effect : bot.getActivePotionEffects()) {
-            if (effect.getPotion().isBadEffect()) {
-                return true;
+            net.minecraft.potion.Potion potion = effect.getPotion();
+            if (!potion.isBadEffect()) {
+                continue;
             }
+            if (potion == net.minecraft.init.MobEffects.HUNGER
+                    || potion == net.minecraft.init.MobEffects.MINING_FATIGUE
+                    || potion == net.minecraft.init.MobEffects.UNLUCK) {
+                continue;
+            }
+            if (potion == net.minecraft.init.MobEffects.SLOWNESS && effect.getAmplifier() == 0 && effect.getDuration() < 100) {
+                continue;
+            }
+            return true;
         }
         return false;
     }

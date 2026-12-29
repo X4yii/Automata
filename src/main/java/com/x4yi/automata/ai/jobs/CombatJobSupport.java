@@ -125,16 +125,19 @@ public final class CombatJobSupport {
         }
         if (bot.canEntityBeSeen(target)) {
             state.unseenTicks = 0;
-        } else if (bot.getDistanceSq(target) > 36.0D && ++state.unseenTicks > 30) {
-            markTargetUnreachable(ctx, bot, state, target.getEntityId(), now);
-            return;
+        } else {
+            int unseenLimit = ctx.getMovement().hasActivePath() ? 80 : 30;
+            if (bot.getDistanceSq(target) > 36.0D && ++state.unseenTicks > unseenLimit) {
+                markTargetUnreachable(ctx, bot, state, target.getEntityId(), now);
+                return;
+            }
         }
         WeaponCombatProfile heldProfile = ctx.getHeldWeaponProfile();
         boolean activeRanged = isWithinBowRange(bot, target)
                 && (EquipmentSelector.isBowItem(bot.getHeldItemMainhand())
                         || heldProfile.getRole() == WeaponCombatProfile.CombatRole.RANGED
                         || state.bowChargeStartTick >= 0L);
-        double targetDistSq = bot.getDistanceSq(target);
+        double targetDistSq = Math.min(bot.getDistanceSq(target), computeDistanceSqToHitbox(bot, target));
         boolean activeAerial = targetDistSq <= AERIAL_COMBAT_20HZ_SQ
                 && (bot.isFlightActive()
                         || (com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(bot)
@@ -192,6 +195,14 @@ public final class CombatJobSupport {
         return CombatTargetingService.findNearestTarget(ctx, center, radius, extraFilter);
     }
 
+    @Nullable
+    public static EntityLivingBase findNearestHostileTarget(
+            AutomatonAIContext ctx,
+            BlockPos center,
+            double radius) {
+        return CombatTargetingService.findNearestTarget(ctx, center, radius, true, null);
+    }
+
     public static boolean isValidCombatCandidate(AutomatonAIContext ctx, EntityLivingBase candidate) {
         return CombatTargetingService.isValidCombatCandidate(ctx, candidate);
     }
@@ -224,8 +235,9 @@ public final class CombatJobSupport {
         double distSq = bot.getDistanceSq(target);
         double hitboxDistSq = computeDistanceSqToHitbox(bot, target);
         if (ctx.getTaskConfig().isSquadCooperation()) {
+            EntityLivingBase initialTarget = target;
             AdaptiveThreatAnalyzer.ThreatProfile threat = ctx.getBlackboard().getOrComputeThreatProfile(
-                    target.getEntityId(), now, 10L, () -> AdaptiveThreatAnalyzer.analyzeThreat(bot, target));
+                    initialTarget.getEntityId(), now, 10L, () -> AdaptiveThreatAnalyzer.analyzeThreat(bot, initialTarget));
             boolean isRangedRole = !(target instanceof EntityEnderman)
                     && RangedCombatController.hasReadyRangedWeapon(bot);
             com.x4yi.automata.coordination.CombatDomain claimDomain =
@@ -236,7 +248,7 @@ public final class CombatJobSupport {
                                             && AerialCombatController.isAerialEnemy(ctx.getWorld(), target, state.aerialPosScratch))
                                     ? com.x4yi.automata.coordination.CombatDomain.AERIAL
                                     : com.x4yi.automata.coordination.CombatDomain.GROUND);
-            ctx.getBlackboard().tryClaimTarget(
+            boolean claimed = ctx.getBlackboard().tryClaimTarget(
                     bot.getEntityId(),
                     target.getEntityId(),
                     isRangedRole,
@@ -245,6 +257,29 @@ public final class CombatJobSupport {
                     threat.recommendedMeleeSlots(),
                     now,
                     25L);
+            if (!claimed && !isRangedRole) {
+                EntityLivingBase alt = CombatTargetingService.findNearestTarget(
+                        ctx,
+                        bot.getPosition(),
+                        Math.max(12.0D, state.leashRadius),
+                        cand -> cand.getEntityId() != initialTarget.getEntityId() && isValidCombatCandidate(ctx, cand));
+                if (alt != null && ctx.getBlackboard().tryClaimTarget(
+                        bot.getEntityId(),
+                        alt.getEntityId(),
+                        false,
+                        claimDomain,
+                        bot.getDistanceSq(alt),
+                        ctx.getBlackboard().getOrComputeThreatProfile(
+                                alt.getEntityId(), now, 10L, () -> AdaptiveThreatAnalyzer.analyzeThreat(bot, alt)).recommendedMeleeSlots(),
+                        now,
+                        25L)) {
+                    ctx.getBlackboard().releaseTarget(bot.getEntityId(), target.getEntityId());
+                    target = alt;
+                    state.activeTargetId = alt.getEntityId();
+                    distSq = bot.getDistanceSq(alt);
+                    hitboxDistSq = computeDistanceSqToHitbox(bot, alt);
+                }
+            }
         }
 
         if (bot.isEating()) {
@@ -372,7 +407,7 @@ public final class CombatJobSupport {
         com.x4yi.automata.ai.BotLoadoutProfile loadout = ctx.getLoadoutProfile();
         int secondarySlot = loadout.secondaryMeleeSlot();
         if (now < state.preferSecondaryWeaponUntilTick && secondarySlot != -1) {
-            if (secondarySlot >= 0) {
+            if (loadout.bestMeleeSlot() == -2 && secondarySlot >= 0) {
                 EquipmentSelector.equipSlotInMainHand(bot, secondarySlot);
             }
         } else {
@@ -387,11 +422,9 @@ public final class CombatJobSupport {
 
         profile = WeaponCombatProfile.resolve(bot.getHeldItemMainhand());
         boolean coop = ctx.getTaskConfig().isSquadCooperation();
-        double turnRangeSq = Math.max(ATTACK_RANGE_SQ, profile.getAttackRangeSq()) + 1.5D;
-        boolean readySoon = bot.isAttackReady()
-                || bot.getTicksSinceLastAttack() >= Math.max(0.0D, bot.getAttackCooldownPeriodTicks() - 3.0D);
+        double turnRangeSq = Math.max(ATTACK_RANGE_SQ, profile.getAttackRangeSq());
         boolean canSeeTarget = ctx.canSeeEntityCached(target);
-        boolean inTurnRange = distSq <= turnRangeSq && readySoon && canSeeTarget;
+        boolean inTurnRange = computeDistanceSqToHitbox(bot, target) <= turnRangeSq && bot.isAttackReady() && canSeeTarget;
         boolean allowFocus = !inTurnRange
                 || threats.enemyCount() >= 3
                 || bot.hurtTime > 0
@@ -409,7 +442,7 @@ public final class CombatJobSupport {
                         TURN_CLAIM_TTL_TICKS,
                         allowFocus);
         if (directive.waitForLandingWhenMelee() && (target.posY - bot.posY) > 2.2D) {
-            ctx.stopNavigation();
+            ctx.getMovement().pausePathForCombatStrafe();
             ctx.getMovement().lookSmoothlyAt(target.posX, target.posY + target.getEyeHeight(), target.posZ);
             float fwd = distSq < directive.preferredMinRangeSq() ? -0.45F : (distSq > directive.preferredMaxRangeSq() ? 0.35F : 0.0F);
             MeleeCombatController.applyCombatStrafe(ctx, bot, target, state, fwd, state.strafeDir * 0.95F, true, now);
@@ -421,7 +454,14 @@ public final class CombatJobSupport {
         double aimY = lowCeilingGap ? target.posY + target.height * 0.5D : target.posY + target.getEyeHeight();
 
         if (waitingTurn || sTapActive) {
-            ctx.stopNavigation();
+            if (coop) {
+                ctx.getBlackboard().releaseAttackTurn(
+                        bot.getEntityId(),
+                        target.getEntityId(),
+                        com.x4yi.automata.coordination.CombatDomain.GROUND,
+                        now);
+            }
+            ctx.getMovement().pausePathForCombatStrafe();
             bot.setSneaking(lowCeilingGap);
             ctx.getMovement().lookSmoothlyAt(target.posX, aimY, target.posZ);
             float[] input = computeMeleeSpacingInput(distSq, bot.isAttackReady(), targetInvulnerable, sTapActive, waitingTurn, state.strafeDir);
@@ -446,7 +486,7 @@ public final class CombatJobSupport {
             if (directive.avoidMeleeRush()
                     && !bot.isAttackReady()
                     && hitboxDistSq < directive.preferredMinRangeSq()) {
-                ctx.stopNavigation();
+                ctx.getMovement().pausePathForCombatStrafe();
                 ctx.getMovement().lookSmoothlyAt(target.posX, aimY, target.posZ);
                 MeleeCombatController.applyCombatStrafe(ctx, bot, target, state, -0.90F, state.strafeDir * 0.85F, true, now);
                 return;
@@ -461,7 +501,7 @@ public final class CombatJobSupport {
             if (bot.isHandActive() && bot.isAttackReady()) {
                 bot.resetActiveHand();
             }
-            ctx.stopNavigation();
+            ctx.getMovement().pausePathForCombatStrafe();
             bot.setSneaking(lowCeilingGap);
             ctx.getMovement().lookSmoothlyAt(target.posX, aimY, target.posZ);
             float[] input;
@@ -614,12 +654,26 @@ public final class CombatJobSupport {
             return;
         }
         if (owner != null && !owner.onGround) {
-            for (int drop = 1; drop <= 2; drop++) {
-                BlockPos below = targetPos.down(drop);
-                if (ctx.getWorld().getBlockState(below.down()).getMaterial().isSolid()) {
-                    targetPos = below;
+            BlockPos grounded = null;
+            int maxDrop = Math.max(2, com.x4yi.automata.config.AutomataConfig.escortGroundProjectionMaxDrop);
+            for (int drop = 1; drop <= maxDrop; drop++) {
+                BlockPos cand = targetPos.down(drop);
+                if (cand.getY() < 1) {
                     break;
                 }
+                if (com.x4yi.automata.movement.CellClassifier.isSolidSupport(ctx.getWorld(), cand.down())
+                        && com.x4yi.automata.movement.CellClassifier.isPassable(ctx.getWorld(), cand)
+                        && com.x4yi.automata.movement.CellClassifier.isPassable(ctx.getWorld(), cand.up())) {
+                    grounded = cand;
+                    break;
+                }
+            }
+            if (grounded != null) {
+                targetPos = grounded;
+            } else if (!bot.getFlightController().isEffectivelyAirborne(bot)
+                    && !com.x4yi.automata.compat.flight.FlightProviderRegistry.canFly(bot)) {
+                ctx.stopNavigation();
+                return;
             }
         }
         double distSq = bot.getDistanceSq(targetPos);
@@ -634,7 +688,8 @@ public final class CombatJobSupport {
         }
         if (distSq > ESCORT_DISTANCE_SQ) {
             boolean sprintCatchUp = urgent || distSq > 100.0D || (owner != null && owner.isSprinting());
-            ctx.requestPathTo(targetPos, sprintCatchUp);
+            BlockPos escortGoal = resolveOrganicEscortSpot(ctx.getWorld(), bot, targetPos);
+            ctx.requestPathTo(escortGoal, sprintCatchUp);
             if (airborne && !ctx.getMovement().hasActivePath()
                     && com.x4yi.automata.compat.flight.FlightProviderRegistry.canSafeLand(bot)) {
                 AerialCombatController.tickSafeGlideDescent(ctx, bot);
@@ -642,6 +697,33 @@ public final class CombatJobSupport {
         } else {
             ctx.stopNavigation();
         }
+    }
+
+    private static BlockPos resolveOrganicEscortSpot(WorldServer world, EntityAutomaton bot, BlockPos anchor) {
+        double baseAngle = bot.getEntityId() * 2.399963229728653D;
+        double[] offsets = { 0.0D, Math.PI * 0.5D, -Math.PI * 0.5D };
+        for (int a = 0; a < offsets.length; a++) {
+            double angle = baseAngle + offsets[a];
+            int ox = (int) Math.round(Math.cos(angle) * 2.5D);
+            int oz = (int) Math.round(Math.sin(angle) * 2.5D);
+            for (int dy = 1; dy >= -2; dy--) {
+                BlockPos cand = anchor.add(ox, dy, oz);
+                if (cand.getY() < 1 || cand.getY() > 254) {
+                    continue;
+                }
+                BlockPos below = cand.down();
+                if (world.isBlockLoaded(cand)
+                        && world.isBlockLoaded(below)
+                        && com.x4yi.automata.movement.CellClassifier.isSolidSupport(world, below)
+                        && !com.x4yi.automata.movement.HazardBlockClassifier.isDamagingContactBlock(
+                                world, below, world.getBlockState(below))
+                        && com.x4yi.automata.movement.CellClassifier.isPassable(world, cand)
+                        && com.x4yi.automata.movement.CellClassifier.isPassable(world, cand.up())) {
+                    return cand;
+                }
+            }
+        }
+        return anchor;
     }
 
     public static double computeDistanceSqToHitbox(
@@ -664,17 +746,7 @@ public final class CombatJobSupport {
     }
 
     public static double computeDistanceSqToHitbox(EntityAutomaton bot, EntityLivingBase target) {
-        net.minecraft.util.math.AxisAlignedBB box = target.getEntityBoundingBox();
-        return computeDistanceSqToHitbox(
-                bot.posX,
-                bot.posY + bot.getEyeHeight(),
-                bot.posZ,
-                box.minX,
-                box.minY,
-                box.minZ,
-                box.maxX,
-                box.maxY,
-                box.maxZ);
+        return EntityHitboxHelper.computeMinDistanceSq(bot, target);
     }
 
     public static boolean tryRecoverOwnedThrownWeapons(AutomatonAIContext ctx, EntityAutomaton bot) {
@@ -733,6 +805,7 @@ public final class CombatJobSupport {
         int trackedHitTargetId = -1;
         int lowDamageStreak = 0;
         long preferSecondaryWeaponUntilTick = -1L;
+        long flankBehindUntilTick = -1L;
         int unreachableEntityId = -1;
         long unreachableUntilTick = -1L;
         int unseenTicks = 0;

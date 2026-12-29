@@ -1,51 +1,51 @@
 package com.x4yi.automata.ai.jobs;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
 
 import javax.annotation.Nullable;
 
-import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.text.TextComponentString;
+import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraft.world.WorldServer;
 
 import com.x4yi.automata.ai.AutomatonAIContext;
 import com.x4yi.automata.ai.IAutomatonJob;
+import com.x4yi.automata.ai.LogisticsService;
 import com.x4yi.automata.api.AutomataAPI;
 import com.x4yi.automata.api.AutomatonBuiltInJobs;
 import com.x4yi.automata.api.IAutomatonContext;
 import com.x4yi.automata.config.AutomataConfig;
 import com.x4yi.automata.entity.EntityAutomaton;
+import com.x4yi.automata.movement.TerrainBreaker;
 
 public class MineJob implements IAutomatonJob {
 
     public static final String REJECT_ZONE_MESSAGE = "Hey, no me limites el terreno, no encontraré linduras como tu";
 
-    private static final long UNREACHABLE_TTL_TICKS = 80L;
-    private static final int MIN_SCAN_RADIUS = 4;
-    private static final int MAX_SCAN_RADIUS = 48;
-    private static final int MAX_VEIN_BLOCKS = 64;
-    private static final int MAX_VEIN_STALL_TICKS = 12;
-    private static final double OWNER_FOLLOW_BEFORE_SCAN_SQ = 100.0D;
     private static final double OWNER_IDLE_FOLLOW_SQ = 25.0D;
+    private static final double PROGRESS_EPSILON_SQ = 0.25D;
+    private static final double FULL_INVENTORY_YIELD = 0.90D;
+    private static final long EMPTY_SCAN_COOLDOWN_TICKS = 20L;
 
-    private final AreaBlacklistTracker blacklistTracker = new AreaBlacklistTracker(UNREACHABLE_TTL_TICKS);
+    private final AreaBlacklistTracker blacklistTracker = new AreaBlacklistTracker();
     private final Deque<BlockPos> activeVeinQueue = new ArrayDeque<>();
+    private final Deque<BlockPos> candidateQueue = new ArrayDeque<>();
+    private final MineScanCursor scanCursor = new MineScanCursor();
 
     @Nullable
     private BlockPos cachedTarget;
+    @Nullable
+    private BlockPos pendingReleaseTarget;
+    @Nullable
+    private BlockPos activeStandPos;
     private boolean commandedVeinActive;
-    private int veinStallTicks;
-    private long nextFullScanTick = Long.MIN_VALUE;
+    private double lastProgressDistSq = Double.MAX_VALUE;
+    private long lastProgressTick = Long.MIN_VALUE;
+    private long nextScanTick = Long.MIN_VALUE;
 
     @Override
     public ResourceLocation getJobId() {
@@ -60,14 +60,13 @@ public class MineJob implements IAutomatonJob {
     @Override
     public void onStop(IAutomatonContext publicCtx) {
         AutomatonAIContext ctx = AutomataAPI.requireInternalContext(publicCtx);
-        if (cachedTarget != null) {
-            JobBlockSupport.release(ctx, cachedTarget);
-            cachedTarget = null;
-        }
+        releasePendingIfNeeded(ctx);
+        clearTarget(ctx);
         activeVeinQueue.clear();
+        candidateQueue.clear();
+        scanCursor.reset();
         commandedVeinActive = false;
-        veinStallTicks = 0;
-        nextFullScanTick = Long.MIN_VALUE;
+        nextScanTick = Long.MIN_VALUE;
         blacklistTracker.clear();
     }
 
@@ -75,12 +74,24 @@ public class MineJob implements IAutomatonJob {
         return commandedVeinActive || cachedTarget != null || !activeVeinQueue.isEmpty();
     }
 
+    public static int commandVein(EntityAutomaton bot, WorldServer world, BlockPos origin) {
+        IAutomatonJob job = bot.getBrain().getJob(AutomatonBuiltInJobs.MINE);
+        return job instanceof MineJob mineJob ? mineJob.commandVein(world, origin) : 0;
+    }
+
     public int commandVein(WorldServer world, BlockPos origin) {
-        List<BlockPos> vein = collectContiguousVein(world, origin, MAX_VEIN_BLOCKS);
+        List<BlockPos> vein = MineVeinHelper.collectContiguousVein(world, origin, MineVeinHelper.MAX_VEIN_BLOCKS);
         activeVeinQueue.clear();
-        cachedTarget = null;
-        veinStallTicks = 0;
-        nextFullScanTick = Long.MIN_VALUE;
+        candidateQueue.clear();
+        scanCursor.reset();
+        if (cachedTarget != null) {
+            pendingReleaseTarget = cachedTarget;
+            cachedTarget = null;
+        }
+        activeStandPos = null;
+        lastProgressDistSq = Double.MAX_VALUE;
+        lastProgressTick = Long.MIN_VALUE;
+        nextScanTick = Long.MIN_VALUE;
         if (vein.isEmpty()) {
             commandedVeinActive = false;
             return 0;
@@ -96,126 +107,213 @@ public class MineJob implements IAutomatonJob {
         EntityAutomaton bot = ctx.getAutomaton();
         WorldServer world = ctx.getWorld();
         long now = ctx.getWorldTime();
-        if (cachedTarget != null && ctx.getMovement().getLastStuckGoal() != Long.MIN_VALUE) {
-            ctx.getMovement().clearLastStuckGoal();
-            blacklistTracker.blacklist(cachedTarget, now);
-            JobBlockSupport.release(ctx, cachedTarget);
-            cachedTarget = null;
+        releasePendingIfNeeded(ctx);
+
+        if (cachedTarget != null && handleStuckOrFailedRoute(ctx, bot, now)) {
+            return;
+        }
+        if (ctx.getTaskConfig().getSavingChest() != null
+                && !ctx.isLogisticsOnBackoff(now)
+                && LogisticsService.getInventoryOccupancyRatio(bot.getInventory().getMainInventory()) >= FULL_INVENTORY_YIELD) {
+            clearTarget(ctx);
+            ctx.stopNavigation();
+            return;
         }
 
         EntityPlayer owner = resolveNearbyOwner(world, bot);
-        boolean hasActiveWork = commandedVeinActive || cachedTarget != null || !activeVeinQueue.isEmpty();
-        if (owner != null && shouldFollowOwnerFirst(true, bot.getDistanceSq(owner), hasActiveWork)) {
+        double leashSq = (double) AutomataConfig.mineOwnerLeash * (double) AutomataConfig.mineOwnerLeash;
+        if (owner != null && !commandedVeinActive && bot.getDistanceSq(owner) > leashSq) {
+            clearTarget(ctx);
+            activeVeinQueue.clear();
+            candidateQueue.clear();
+            scanCursor.reset();
             bot.getChunkLoader().setExtraWorkChunk(null);
             ctx.requestPathTo(owner.getPosition(), false);
             return;
         }
 
-        BlockPos scanCenter = owner != null ? owner.getPosition() : bot.getPosition();
-        JobBlockSupport.AreaBounds bounds = resolveMineBounds(scanCenter, AutomataConfig.mineSearchRadius);
-
-        BlockPos target = resolveOrFindExposedOre(ctx, bounds, now);
+        BlockPos target = resolveOrScanTarget(ctx, world, bot, owner, now);
         if (target == null) {
-            if (!activeVeinQueue.isEmpty() && shouldKeepVeinAliveOnStall(veinStallTicks)) {
-                veinStallTicks++;
-                return;
-            }
-            activeVeinQueue.clear();
-            commandedVeinActive = false;
-            veinStallTicks = 0;
-            bot.getChunkLoader().setExtraWorkChunk(null);
-            if (owner != null && bot.getDistanceSq(owner) > OWNER_IDLE_FOLLOW_SQ) {
-                ctx.requestPathTo(owner.getPosition(), false);
+            if (!scanCursor.isScanning()) {
+                commandedVeinActive = false;
+                bot.getChunkLoader().setExtraWorkChunk(null);
+                if (owner != null && bot.getDistanceSq(owner) > OWNER_IDLE_FOLLOW_SQ) {
+                    ctx.requestPathTo(owner.getPosition(), false);
+                }
             }
             return;
         }
-        veinStallTicks = 0;
 
         bot.getChunkLoader().setExtraWorkChunk(target);
         boolean canStandToMine = bot.onGround || bot.isInWater() || bot.isOnLadder();
-        if (!JobBlockSupport.isWithinReach(bot, target) || !canStandToMine) {
-            BlockPos stand = JobBlockSupport.findNearestStandingSpot(world, target);
-            if (stand == null && ctx.getTaskConfig().isAllowScaffolding()) {
-                stand = JobBlockSupport.findScaffoldApproachSpot(world, bot, target);
+        if (!JobBlockSupport.isWithinReachDistance(bot, target) || !canStandToMine) {
+            BlockPos stand = MineVeinHelper.requestOreApproach(ctx, world, bot, target, canStandToMine, now);
+            if (stand == null) {
+                failTarget(ctx, target, now);
+            } else {
+                activeStandPos = stand;
             }
-            if (stand == null
-                    || ctx.isGoalOnCooldown(stand, now)
-                    || (canStandToMine && bot.getDistanceSqToCenter(stand) <= 2.25D && !ctx.getMovement().hasActivePath())) {
-                blacklistTracker.blacklist(target, now);
-                JobBlockSupport.release(ctx, target);
-                cachedTarget = null;
-                return;
-            }
-            int scaffolds = com.x4yi.automata.ai.EquipmentSelector.countScaffoldBlocks(bot);
-            boolean allowBreak = com.x4yi.automata.config.AutomataConfig.allowTerrainModificationInPathing
-                    && ctx.getTaskConfig().isAllowBreakThrough();
-            boolean allowScaffold = com.x4yi.automata.config.AutomataConfig.allowTerrainModificationInPathing
-                    && ctx.getTaskConfig().isAllowScaffolding()
-                    && scaffolds > 0;
-            com.x4yi.automata.navigation.PathfindingSettings groundSettings = new com.x4yi.automata.navigation.PathfindingSettings(
-                    allowBreak,
-                    ctx.getTaskConfig().isAllowParkour(),
-                    allowScaffold,
-                    com.x4yi.automata.navigation.PathfindingSettings.DEFAULT_MAX_NODES,
-                    com.x4yi.automata.navigation.PathfindingSettings.DEFAULT_MAX_FALL,
-                    scaffolds,
-                    com.x4yi.automata.navigation.PathfindingSettings.DEFAULT_MAX_DURATION_NANOS,
-                    false);
-            ctx.requestPathTo(stand, true, groundSettings);
             return;
         }
-
-        BlockPos sightBlocker = JobBlockSupport.findBlockingBlockOnSight(bot, world, target);
-        if (sightBlocker != null) {
-            if (ModdedOreCatalog.isOreBlock(world, sightBlocker, world.getBlockState(sightBlocker))) {
-                JobBlockSupport.release(ctx, target);
-                if (!activeVeinQueue.contains(target)) {
-                    activeVeinQueue.addLast(target.toImmutable());
-                }
-                cachedTarget = sightBlocker.toImmutable();
-                return;
-            }
-            blacklistTracker.blacklist(target, now);
-            JobBlockSupport.release(ctx, target);
-            cachedTarget = null;
+        if (MineVeinHelper.handleSightBlocker(ctx, world, bot, target, activeVeinQueue, this, now)) {
             return;
         }
-
+        if (TerrainBreaker.hasUnsafeBreakNeighbor(world, target)
+                || !JobBlockSupport.canHarvestBlockWithAvailableTool(bot, world, target, world.getBlockState(target))) {
+            failTarget(ctx, target, now);
+            return;
+        }
+        JobBlockSupport.tryIlluminateDarkSpot(ctx);
         ctx.stopNavigation();
+        lastProgressTick = now;
         if (JobBlockSupport.breakBlockWithBestTool(ctx, target)) {
-            cachedTarget = null;
-            veinStallTicks = 0;
+            enqueueAdjacentVeinOres(world, target);
+            clearTarget(ctx);
             if (activeVeinQueue.isEmpty()) {
                 commandedVeinActive = false;
             }
         }
     }
 
-    static boolean shouldKeepVeinAliveOnStall(int stallTicks) {
-        return stallTicks < MAX_VEIN_STALL_TICKS;
+    private boolean handleStuckOrFailedRoute(AutomatonAIContext ctx, EntityAutomaton bot, long now) {
+        if (ctx.getMovement().getLastStuckGoal() != Long.MIN_VALUE) {
+            ctx.getMovement().clearLastStuckGoal();
+            failTarget(ctx, cachedTarget, now);
+            return true;
+        }
+        if (activeStandPos != null && ctx.isGoalOnCooldown(activeStandPos, now)) {
+            failTarget(ctx, cachedTarget, now);
+            return true;
+        }
+        double distSq = bot.getDistanceSqToCenter(cachedTarget);
+        if (lastProgressTick == Long.MIN_VALUE || distSq + PROGRESS_EPSILON_SQ < lastProgressDistSq || bot.isSwingInProgress) {
+            lastProgressDistSq = distSq;
+            lastProgressTick = now;
+            return false;
+        }
+        if (now - lastProgressTick >= AutomataConfig.minerStallTimeoutTicks) {
+            failTarget(ctx, cachedTarget, now);
+            return true;
+        }
+        return false;
+    }
+
+    void markProgress(long now) {
+        lastProgressTick = now;
+    }
+
+    @Nullable
+    private BlockPos resolveOrScanTarget(
+            AutomatonAIContext ctx, WorldServer world, EntityAutomaton bot, @Nullable EntityPlayer owner, long now) {
+        int maxDigDepth = Math.max(0, AutomataConfig.minerMaxDigDepth);
+        if (cachedTarget != null) {
+            if (MineVeinHelper.isValidTarget(ctx, world, bot, owner, blacklistTracker, commandedVeinActive, cachedTarget, maxDigDepth, now)) {
+                return cachedTarget;
+            }
+            clearTarget(ctx);
+        }
+        BlockPos veinNext = MineVeinHelper.pollNextValidVeinOre(
+                ctx, world, bot, owner, blacklistTracker, activeVeinQueue, commandedVeinActive, maxDigDepth, now);
+        if (veinNext != null) {
+            selectTarget(veinNext, bot, now);
+            return veinNext;
+        }
+        BlockPos queued = pollNextCandidate(ctx, world, bot, owner, maxDigDepth, now);
+        if (queued != null) {
+            selectTarget(queued, bot, now);
+            enqueueAdjacentVeinOres(world, queued);
+            return queued;
+        }
+        if (!scanCursor.isScanning() && now < nextScanTick) {
+            return null;
+        }
+        List<BlockPos> found = scanCursor.stepScan(ctx, world, bot, owner, blacklistTracker, now);
+        if (found == null) {
+            return null;
+        }
+        if (found.isEmpty()) {
+            nextScanTick = now + EMPTY_SCAN_COOLDOWN_TICKS;
+            return null;
+        }
+        candidateQueue.addAll(found);
+        BlockPos next = pollNextCandidate(ctx, world, bot, owner, maxDigDepth, now);
+        if (next != null) {
+            selectTarget(next, bot, now);
+            enqueueAdjacentVeinOres(world, next);
+            return next;
+        }
+        nextScanTick = now + EMPTY_SCAN_COOLDOWN_TICKS;
+        return null;
+    }
+
+    @Nullable
+    private BlockPos pollNextCandidate(
+            AutomatonAIContext ctx, WorldServer world, EntityAutomaton bot, @Nullable EntityPlayer owner, int maxDigDepth, long now) {
+        while (!candidateQueue.isEmpty()) {
+            BlockPos cand = candidateQueue.pollFirst();
+            if (MineVeinHelper.isValidTarget(ctx, world, bot, owner, blacklistTracker, commandedVeinActive, cand, maxDigDepth, now)
+                    && JobBlockSupport.tryReserve(ctx, cand)) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    void selectTarget(BlockPos pos, EntityAutomaton bot, long now) {
+        cachedTarget = pos;
+        activeStandPos = null;
+        lastProgressTick = now;
+        lastProgressDistSq = bot.getDistanceSqToCenter(pos);
+    }
+
+    void failTarget(AutomatonAIContext ctx, BlockPos target, long now) {
+        blacklistTracker.blacklist(target, now);
+        clearTarget(ctx);
+    }
+
+    private void clearTarget(AutomatonAIContext ctx) {
+        if (cachedTarget != null) {
+            JobBlockSupport.release(ctx, cachedTarget);
+            cachedTarget = null;
+        }
+        activeStandPos = null;
+        lastProgressTick = Long.MIN_VALUE;
+        lastProgressDistSq = Double.MAX_VALUE;
+    }
+
+    private void releasePendingIfNeeded(AutomatonAIContext ctx) {
+        if (pendingReleaseTarget != null) {
+            JobBlockSupport.release(ctx, pendingReleaseTarget);
+            pendingReleaseTarget = null;
+        }
+    }
+
+    private void enqueueAdjacentVeinOres(WorldServer world, BlockPos origin) {
+        for (BlockPos veinBlock : MineVeinHelper.collectContiguousVein(world, origin, MineVeinHelper.MAX_VEIN_BLOCKS)) {
+            if (!veinBlock.equals(origin) && !activeVeinQueue.contains(veinBlock)) {
+                activeVeinQueue.addLast(veinBlock);
+            }
+        }
     }
 
     public static boolean rejectAreaIfMiner(EntityPlayer player, EntityAutomaton bot) {
         if (!AutomatonBuiltInJobs.MINE.equals(bot.getTaskConfig().getJobId())) {
             return false;
         }
-        player.sendMessage(new net.minecraft.util.text.TextComponentTranslation("message.automata.miner_no_area"));
+        player.sendMessage(new TextComponentTranslation("message.automata.miner_no_area"));
         return true;
     }
 
     static JobBlockSupport.AreaBounds resolveMineBounds(BlockPos center, int configuredRadius) {
-        int radius = Math.max(MIN_SCAN_RADIUS, Math.min(MAX_SCAN_RADIUS, configuredRadius));
-        return new JobBlockSupport.AreaBounds(
-                center.getX() - radius,
-                Math.max(0, center.getY() - radius),
-                center.getZ() - radius,
-                center.getX() + radius,
-                Math.min(255, center.getY() + radius),
-                center.getZ() + radius);
+        return MineVeinHelper.resolveMineBounds(center, configuredRadius);
     }
-
     static boolean shouldFollowOwnerFirst(boolean hasOwner, double distSqToOwner, boolean hasActiveVein) {
-        return hasOwner && !hasActiveVein && distSqToOwner > OWNER_FOLLOW_BEFORE_SCAN_SQ;
+        double leashSq = (double) AutomataConfig.mineOwnerLeash * (double) AutomataConfig.mineOwnerLeash;
+        return hasOwner && !hasActiveVein && distSqToOwner > leashSq;
+    }
+    static boolean isAdjacentInVein(BlockPos a, BlockPos b) { return MineVeinHelper.isAdjacentInVein(a, b); }
+    static boolean hasReachableApproach(WorldServer world, EntityAutomaton bot, boolean allowScaffolding, BlockPos ore) {
+        return MineVeinHelper.hasReachableApproach(world, bot, allowScaffolding, ore);
     }
 
     @Nullable
@@ -224,208 +322,6 @@ public class MineJob implements IAutomatonJob {
             return null;
         }
         EntityPlayer owner = world.getPlayerEntityByUUID(bot.getOwnerUuid());
-        if (owner == null || owner.isDead || owner.dimension != bot.dimension) {
-            return null;
-        }
-        return owner;
-    }
-
-    @Nullable
-    private BlockPos resolveOrFindExposedOre(AutomatonAIContext ctx, JobBlockSupport.AreaBounds bounds, long now) {
-        WorldServer world = ctx.getWorld();
-        EntityAutomaton bot = ctx.getAutomaton();
-        if (cachedTarget != null) {
-            IBlockState cachedState = world.getBlockState(cachedTarget);
-            if (isMineableExposedOre(world, cachedTarget, cachedState)
-                    && !blacklistTracker.isBlacklisted(cachedTarget, now)
-                    && !ctx.isGoalOnCooldown(cachedTarget, now)
-                    && !ctx.getBlackboard().isReservedByOther(bot.getEntityId(), cachedTarget, now)
-                    && com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(world, bot, cachedTarget)) {
-                return cachedTarget;
-            }
-            JobBlockSupport.release(ctx, cachedTarget);
-            cachedTarget = null;
-        }
-
-        BlockPos veinNext = pollNextValidVeinOre(ctx, world, bot, bounds, now);
-        if (veinNext != null) {
-            cachedTarget = veinNext;
-            return veinNext;
-        }
-        if (now < nextFullScanTick) {
-            return null;
-        }
-
-        BlockPos best = null;
-        double bestDistSq = Double.MAX_VALUE;
-        BlockPos.MutableBlockPos mutable = new BlockPos.MutableBlockPos();
-
-        for (int y = bounds.maxY(); y >= bounds.minY(); y--) {
-            for (int x = bounds.minX(); x <= bounds.maxX(); x++) {
-                for (int z = bounds.minZ(); z <= bounds.maxZ(); z++) {
-                    mutable.setPos(x, y, z);
-                    if (!world.isBlockLoaded(mutable)
-                            || blacklistTracker.isBlacklisted(mutable, now)
-                            || ctx.isGoalOnCooldown(mutable, now)
-                            || ctx.getBlackboard().isReservedByOther(bot.getEntityId(), mutable, now)) {
-                        continue;
-                    }
-                    IBlockState state = world.getBlockState(mutable);
-                    if (!isMineableExposedOre(world, mutable, state)) {
-                        continue;
-                    }
-                    if (!com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(world, bot, mutable)) {
-                        blacklistTracker.blacklist(mutable, now);
-                        continue;
-                    }
-                    double dSq = bot.getDistanceSqToCenter(mutable);
-                    if (dSq < bestDistSq && hasReachableApproach(world, bot, ctx.getTaskConfig().isAllowScaffolding(), mutable)) {
-                        bestDistSq = dSq;
-                        best = mutable.toImmutable();
-                    }
-                }
-            }
-        }
-
-        if (best != null && JobBlockSupport.tryReserve(ctx, best)) {
-            cachedTarget = best;
-            enqueueContiguousVein(world, best);
-            return best;
-        }
-        nextFullScanTick = now + 20L;
-        return null;
-    }
-
-    @Nullable
-    private BlockPos pollNextValidVeinOre(
-            AutomatonAIContext ctx,
-            WorldServer world,
-            EntityAutomaton bot,
-            JobBlockSupport.AreaBounds bounds,
-            long now) {
-        BlockPos best = null;
-        double bestDistSq = Double.MAX_VALUE;
-        Iterator<BlockPos> iterator = activeVeinQueue.iterator();
-        while (iterator.hasNext()) {
-            BlockPos candidate = iterator.next();
-            if (!world.isBlockLoaded(candidate)
-                    || blacklistTracker.isBlacklisted(candidate, now)
-                    || ctx.isGoalOnCooldown(candidate, now)
-                    || ctx.getBlackboard().isReservedByOther(bot.getEntityId(), candidate, now)) {
-                iterator.remove();
-                continue;
-            }
-            IBlockState state = world.getBlockState(candidate);
-            if (!ModdedOreCatalog.isOreBlock(world, candidate, state)) {
-                iterator.remove();
-                continue;
-            }
-            if (!commandedVeinActive && !isWithinBounds(bounds, candidate)) {
-                iterator.remove();
-                continue;
-            }
-            if (!hasExposedFace(world, candidate)
-                    || !hasReachableApproach(world, bot, ctx.getTaskConfig().isAllowScaffolding(), candidate)) {
-                continue;
-            }
-            double distSq = bot.getDistanceSqToCenter(candidate);
-            if (distSq < bestDistSq) {
-                bestDistSq = distSq;
-                best = candidate;
-            }
-        }
-        if (best != null && JobBlockSupport.tryReserve(ctx, best)) {
-            activeVeinQueue.remove(best);
-            return best;
-        }
-        return null;
-    }
-
-    private static boolean hasReachableApproach(WorldServer world, EntityAutomaton bot, boolean allowScaffolding, BlockPos ore) {
-        if (JobBlockSupport.isWithinReach(bot, ore)) {
-            return true;
-        }
-        if (JobBlockSupport.findNearestStandingSpot(world, ore) != null) {
-            return true;
-        }
-        return allowScaffolding && JobBlockSupport.findScaffoldApproachSpot(world, bot, ore) != null;
-    }
-
-    private void enqueueContiguousVein(WorldServer world, BlockPos origin) {
-        for (BlockPos veinBlock : collectContiguousVein(world, origin, MAX_VEIN_BLOCKS)) {
-            if (!veinBlock.equals(origin) && !activeVeinQueue.contains(veinBlock)) {
-                activeVeinQueue.addLast(veinBlock);
-            }
-        }
-    }
-
-    static List<BlockPos> collectContiguousVein(WorldServer world, BlockPos origin, int maxBlocks) {
-        List<BlockPos> result = new ArrayList<>();
-        if (!world.isBlockLoaded(origin) || !ModdedOreCatalog.isOreBlock(world, origin, world.getBlockState(origin))) {
-            return result;
-        }
-        ArrayDeque<BlockPos> bfs = new ArrayDeque<>();
-        Set<BlockPos> visited = new HashSet<>();
-        BlockPos start = origin.toImmutable();
-        bfs.add(start);
-        visited.add(start);
-        while (!bfs.isEmpty() && result.size() < maxBlocks) {
-            BlockPos current = bfs.pollFirst();
-            result.add(current);
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    for (int dz = -1; dz <= 1; dz++) {
-                        if (dx == 0 && dy == 0 && dz == 0) {
-                            continue;
-                        }
-                        BlockPos neighbor = current.add(dx, dy, dz);
-                        if (visited.contains(neighbor) || !world.isBlockLoaded(neighbor)) {
-                            continue;
-                        }
-                        if (ModdedOreCatalog.isOreBlock(world, neighbor, world.getBlockState(neighbor))) {
-                            BlockPos immutable = neighbor.toImmutable();
-                            visited.add(immutable);
-                            bfs.addLast(immutable);
-                        }
-                    }
-                }
-            }
-        }
-        return result;
-    }
-
-    private static boolean isWithinBounds(JobBlockSupport.AreaBounds bounds, BlockPos pos) {
-        return pos.getX() >= bounds.minX() && pos.getX() <= bounds.maxX()
-                && pos.getY() >= bounds.minY() && pos.getY() <= bounds.maxY()
-                && pos.getZ() >= bounds.minZ() && pos.getZ() <= bounds.maxZ();
-    }
-
-    static boolean isAdjacentInVein(BlockPos a, BlockPos b) {
-        int dx = Math.abs(a.getX() - b.getX());
-        int dy = Math.abs(a.getY() - b.getY());
-        int dz = Math.abs(a.getZ() - b.getZ());
-        return (dx <= 1 && dy <= 1 && dz <= 1) && (dx + dy + dz > 0);
-    }
-
-    static boolean isMineableExposedOre(WorldServer world, BlockPos pos, IBlockState state) {
-        if (!ModdedOreCatalog.isOreBlock(world, pos, state)) {
-            return false;
-        }
-        return hasExposedFace(world, pos);
-    }
-
-    static boolean hasExposedFace(WorldServer world, BlockPos pos) {
-        for (EnumFacing face : EnumFacing.VALUES) {
-            BlockPos neighbor = pos.offset(face);
-            if (!world.isBlockLoaded(neighbor)) {
-                continue;
-            }
-            IBlockState neighborState = world.getBlockState(neighbor);
-            if (world.isAirBlock(neighbor) || neighborState.getCollisionBoundingBox(world, neighbor) == null) {
-                return true;
-            }
-        }
-        return false;
+        return (owner == null || owner.isDead || owner.dimension != bot.dimension) ? null : owner;
     }
 }
-

@@ -2,6 +2,8 @@ package com.x4yi.automata.ai.jobs;
 
 import java.util.function.LongPredicate;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+
 import com.x4yi.automata.navigation.PackedPos;
 
 public final class BlockWorkQueue {
@@ -9,6 +11,7 @@ public final class BlockWorkQueue {
     public static final int DEFAULT_CAPACITY = 256;
 
     private final long[] buffer;
+    private final LongOpenHashSet memberSet;
     private int head;
     private int tail;
     private int size;
@@ -20,6 +23,7 @@ public final class BlockWorkQueue {
     public BlockWorkQueue(int capacity) {
         int cap = Math.max(16, capacity);
         this.buffer = new long[cap];
+        this.memberSet = new LongOpenHashSet(cap);
     }
 
     public int capacity() {
@@ -50,10 +54,11 @@ public final class BlockWorkQueue {
         head = 0;
         tail = 0;
         size = 0;
+        memberSet.clear();
     }
 
     public boolean append(long packedPos) {
-        if (size >= buffer.length) {
+        if (size >= buffer.length || !memberSet.add(packedPos)) {
             return false;
         }
         buffer[tail] = packedPos;
@@ -63,16 +68,18 @@ public final class BlockWorkQueue {
     }
 
     public void pushPriority(long packedPos) {
-        if (size > 0 && buffer[head] == packedPos) {
+        if (memberSet.contains(packedPos)) {
             return;
         }
         if (size >= buffer.length) {
             tail = (tail - 1 + buffer.length) % buffer.length;
+            memberSet.remove(buffer[tail]);
             size--;
         }
         head = (head - 1 + buffer.length) % buffer.length;
         buffer[head] = packedPos;
         size++;
+        memberSet.add(packedPos);
     }
 
     public long peek() {
@@ -86,6 +93,7 @@ public final class BlockWorkQueue {
         long val = buffer[head];
         head = (head + 1) % buffer.length;
         size--;
+        memberSet.remove(val);
         return val;
     }
 
@@ -100,12 +108,7 @@ public final class BlockWorkQueue {
     }
 
     public boolean contains(long packedPos) {
-        for (int i = 0; i < size; i++) {
-            if (buffer[(head + i) % buffer.length] == packedPos) {
-                return true;
-            }
-        }
-        return false;
+        return memberSet.contains(packedPos);
     }
 
     public int copyTo(long[] dest, int offset, int maxCount) {

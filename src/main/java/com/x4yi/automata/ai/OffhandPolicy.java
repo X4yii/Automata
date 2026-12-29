@@ -69,11 +69,14 @@ public final class OffhandPolicy {
             return DesiredOffhand.TOTEM;
         }
         if (inCombatOrHysteresis) {
-            if (hasTotemInOffhand) {
+            if (hasTotemInOffhand && lowHealthForTotem) {
                 return DesiredOffhand.KEEP_CURRENT;
             }
             if (hasShield) {
                 return DesiredOffhand.SHIELD;
+            }
+            if (hasTotemInOffhand) {
+                return DesiredOffhand.KEEP_CURRENT;
             }
             return offhandEmpty && hasTotemInInventory ? DesiredOffhand.TOTEM : DesiredOffhand.KEEP_CURRENT;
         }
@@ -122,6 +125,9 @@ public final class OffhandPolicy {
         boolean twoHanded = ModCompatBridge.isTwoHandedWeapon(bot.getHeldItemMainhand());
         boolean inCombat = isInCombatOrHysteresis(bot, activeThreat, worldTime);
         boolean lowHp = bot.getHealthRatio() <= LOW_HP_TOTEM_RATIO;
+        if (bot.isHandActive() && bot.getActiveHand() == EnumHand.OFF_HAND && !lowHp && !twoHanded) {
+            return;
+        }
         ItemStack currentOff = bot.getHeldItemOffhand();
         boolean hasTotemOff = !currentOff.isEmpty() && currentOff.getItem() == Items.TOTEM_OF_UNDYING;
         boolean torchForOwner = AutomataConfig.preferTorchOffhandForDynamicLightOwners

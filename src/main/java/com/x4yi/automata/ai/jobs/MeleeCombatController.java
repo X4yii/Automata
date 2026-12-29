@@ -39,7 +39,7 @@ final class MeleeCombatController {
         if (bot.isAttackReady() && bot.isHandActive()) {
             bot.resetActiveHand();
         }
-        ctx.stopNavigation();
+        ctx.getMovement().pausePathForCombatStrafe();
         ctx.getMovement().lookSmoothlyAt(target.posX, target.posY + target.getEyeHeight(), target.posZ);
 
         double hitboxDistSq = CombatJobSupport.computeDistanceSqToHitbox(bot, target);
@@ -59,6 +59,7 @@ final class MeleeCombatController {
                 }
                 bot.setSprinting(false);
                 bot.getJumpHelper().setJumping();
+                applyCombatStrafe(ctx, bot, target, state, 0.45F, state.strafeDir * 0.35F, false, now);
                 return;
             }
             if (fallingCrit || bot.onGround || bot.isInWater() || bot.isFlightActive() || jumpTimedOut) {
@@ -117,13 +118,18 @@ final class MeleeCombatController {
         boolean wasInvulnerable = target.hurtResistantTime > target.maxHurtResistantTime / 2;
         float hpBefore = target.getHealth();
         bot.swingArm(EnumHand.MAIN_HAND);
-        FakePlayerService.attackEntity(ctx.getWorld(), bot, target);
+        net.minecraft.entity.Entity strikeTarget = EntityHitboxHelper.resolveNearestAttackTarget(bot, target);
+        FakePlayerService.attackEntity(ctx.getWorld(), bot, strikeTarget);
         float dealt = hpBefore - target.getHealth();
         double expectedMin = Math.max(1.0D, ctx.getLoadoutProfile().bestMeleeDamage() * 0.20D);
         if (!wasInvulnerable && state.trackedHitTargetId == target.getEntityId()) {
             if (dealt >= 0.0F && dealt < expectedMin) {
                 if (++state.lowDamageStreak >= 2) {
-                    state.preferSecondaryWeaponUntilTick = now + 120L;
+                    if (dealt <= 0.5F && EntityHitboxHelper.isBotInFrontOfTarget(bot, target)) {
+                        state.flankBehindUntilTick = now + 80L;
+                    } else {
+                        state.preferSecondaryWeaponUntilTick = now + 120L;
+                    }
                     state.lowDamageStreak = 0;
                 }
             } else {
@@ -151,7 +157,12 @@ final class MeleeCombatController {
             float strafe,
             boolean allowSprintBunnyhop,
             long now) {
-        if (ctx.getTaskConfig().isSquadCooperation() && now - state.lastStrafeFlipTick >= 6L) {
+        if (now < state.flankBehindUntilTick && EntityHitboxHelper.isBotInFrontOfTarget(bot, target)) {
+            int rearDir = EntityHitboxHelper.computeRearFlankStrafeDirection(bot, target);
+            state.strafeDir = rearDir;
+            strafe = rearDir * 0.95F;
+            forward = Math.max(forward, 0.35F);
+        } else if (ctx.getTaskConfig().isSquadCooperation() && now - state.lastStrafeFlipTick >= 6L) {
             double assignedAngle = ctx.getBlackboard().getAssignedFlankAngleRad(
                     bot.getEntityId(), target.getEntityId(), com.x4yi.automata.coordination.CombatDomain.GROUND, now);
             if (!Double.isNaN(assignedAngle)) {
@@ -177,8 +188,8 @@ final class MeleeCombatController {
         double dz = target.posZ - bot.posZ;
         double len = Math.sqrt(dx * dx + dz * dz);
         if (len > 0.001D) {
-            double sx = (-dz / len) * state.strafeDir;
-            double sz = (dx / len) * state.strafeDir;
+            double sx = (dz / len) * state.strafeDir;
+            double sz = (-dx / len) * state.strafeDir;
             BlockPos lateralDest = new BlockPos(bot.posX + sx * 1.8D, bot.posY, bot.posZ + sz * 1.8D);
             boolean currentUnsafe = !isStrafeDestinationSafe(ctx, ctx.getWorld(), lateralDest, target)
                     || hasNearbyAlly(ctx, bot, lateralDest)
@@ -199,7 +210,11 @@ final class MeleeCombatController {
                     strafe = 0.0F;
                 }
             }
-            if (allowSprintBunnyhop && bot.onGround && isStrafeDestinationSafe(ctx, ctx.getWorld(), lateralDest, target)
+            double yawRad = Math.toRadians(bot.rotationYaw);
+            double moveWorldX = (-Math.sin(yawRad)) * forward + (Math.cos(yawRad)) * strafe;
+            double moveWorldZ = (Math.cos(yawRad)) * forward + (Math.sin(yawRad)) * strafe;
+            if (allowSprintBunnyhop && bot.onGround
+                    && com.x4yi.automata.movement.GroundEdgeGuard.isDirectionSafe(bot, moveWorldX, moveWorldZ, true)
                     && (forward > 0.8F || forward < -0.8F)) {
                 bot.setSprinting(bot.getHunger() > 6.0F);
                 bot.getJumpHelper().setJumping();
@@ -250,7 +265,7 @@ final class MeleeCombatController {
         if (EquipmentSelector.isShieldItem(bot.getHeldItemOffhand())) {
             bot.setActiveHand(EnumHand.OFF_HAND);
         }
-        ctx.stopNavigation();
+        ctx.getMovement().pausePathForCombatStrafe();
         ctx.getMovement().lookSmoothlyAt(creeper.posX, creeper.posY + creeper.getEyeHeight(), creeper.posZ);
         if (distSq <= 18.0D) {
             tryPlaceCreeperShieldBlock(ctx, bot, creeper);
@@ -311,20 +326,11 @@ final class MeleeCombatController {
             double sz = (dx / len) * dir;
             BlockPos dest = new BlockPos(bot.posX + sx * 2.5D, bot.posY, bot.posZ + sz * 2.5D);
             BlockPos farDest = new BlockPos(bot.posX + sx * 3.5D, bot.posY, bot.posZ + sz * 3.5D);
-            if (isStrafeDestinationSafe(ctx, world, dest, target)
+            if (com.x4yi.automata.movement.GroundEdgeGuard.isPointGroundSafe(world, bot.posX + sx * 1.2D, bot.posY, bot.posZ + sz * 1.2D)
+                    && com.x4yi.automata.movement.GroundEdgeGuard.isPointGroundSafe(world, bot.posX + sx * 2.5D, bot.posY, bot.posZ + sz * 2.5D)
+                    && com.x4yi.automata.movement.GroundEdgeGuard.isPointGroundSafe(world, bot.posX + sx * 3.5D, bot.posY, bot.posZ + sz * 3.5D)
+                    && isStrafeDestinationSafe(ctx, world, dest, target)
                     && isStrafeDestinationSafe(ctx, world, farDest, target)) {
-                bot.motionX += sx * 0.42D;
-                bot.motionZ += sz * 0.42D;
-                bot.getJumpHelper().setJumping();
-                state.strafeDir = -dir;
-                return;
-            }
-        }
-        for (int dir : dirs) {
-            double sx = (-dz / len) * dir;
-            double sz = (dx / len) * dir;
-            BlockPos dest = new BlockPos(bot.posX + sx * 2.5D, bot.posY, bot.posZ + sz * 2.5D);
-            if (isStrafeDestinationSafe(ctx, world, dest, target)) {
                 bot.motionX += sx * 0.42D;
                 bot.motionZ += sz * 0.42D;
                 bot.getJumpHelper().setJumping();
@@ -407,7 +413,9 @@ final class MeleeCombatController {
                 return false;
             }
             int headOffset = 1;
-            if (feetType == com.x4yi.automata.navigation.BlockCellType.SOLID) {
+            if (feetType == com.x4yi.automata.navigation.BlockCellType.SOLID
+                    || feetType == com.x4yi.automata.navigation.BlockCellType.LOW_SOLID
+                    || feetType == com.x4yi.automata.navigation.BlockCellType.UNBREAKABLE) {
                 AxisAlignedBB box = feetState.getCollisionBoundingBox(world, cursor);
                 if (box == null || box.maxY > 0.60D) {
                     return false;
@@ -430,7 +438,9 @@ final class MeleeCombatController {
                         || floorType == com.x4yi.automata.navigation.BlockCellType.TALL_OBSTACLE) {
                     return false;
                 }
-                if (floorType == com.x4yi.automata.navigation.BlockCellType.SOLID) {
+                if (floorType == com.x4yi.automata.navigation.BlockCellType.SOLID
+                        || floorType == com.x4yi.automata.navigation.BlockCellType.LOW_SOLID
+                        || floorType == com.x4yi.automata.navigation.BlockCellType.UNBREAKABLE) {
                     hasFloor = true;
                     break;
                 }

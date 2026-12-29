@@ -42,10 +42,24 @@ public final class EquipmentSelector {
     private EquipmentSelector() {}
 
     public static boolean hasSafeDurability(ItemStack stack) {
-        if (stack.isEmpty() || !stack.isItemStackDamageable()) {
+        if (stack.isEmpty()) {
+            return true;
+        }
+        if (isTinkersBroken(stack)) {
+            return false;
+        }
+        if (!stack.isItemStackDamageable()) {
             return true;
         }
         return (stack.getMaxDamage() - stack.getItemDamage()) > MIN_DURABILITY_RESERVE;
+    }
+
+    public static boolean isTinkersBroken(ItemStack stack) {
+        net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+        if (tag == null || !tag.hasKey("Stats", 10)) {
+            return false;
+        }
+        return tag.getCompoundTag("Stats").getBoolean("Broken");
     }
 
     public static boolean isShieldItem(ItemStack stack) {
@@ -141,12 +155,24 @@ public final class EquipmentSelector {
         if (stack.isEmpty()) {
             return 10.0F;
         }
+        if (!hasSafeDurability(stack)) {
+            return -1000.0F;
+        }
         float speed = stack.getDestroySpeed(state);
         boolean effective = false;
         if (world != null && pos != null) {
             effective = ForgeHooks.isToolEffective(world, pos, stack);
         }
         String harvestTool = state.getBlock().getHarvestTool(state);
+        int requiredLevel = state.getBlock().getHarvestLevel(state);
+        boolean meetsHarvestLevel = state.getMaterial().isToolNotRequired()
+                || harvestTool == null
+                || requiredLevel < 0
+                || stack.getItem().getHarvestLevel(stack, harvestTool, null, state) >= requiredLevel
+                || stack.canHarvestBlock(state);
+        if (!meetsHarvestLevel) {
+            return -500.0F;
+        }
         if (!effective && harvestTool != null && stack.getItem().getToolClasses(stack).contains(harvestTool)) {
             effective = true;
         }
@@ -160,17 +186,47 @@ public final class EquipmentSelector {
         } else if (stack.getItem() instanceof ItemSword || isHoe(stack)) {
             score -= 50.0F;
         }
-        if (stack.isItemStackDamageable() && stack.getMaxDamage() - stack.getItemDamage() <= 1) {
-            score -= 200.0F;
-        }
         return score;
     }
 
     public static float getArmorScore(ItemStack stack) {
-        if (stack.isEmpty() || !(stack.getItem() instanceof ItemArmor armor)) {
+        if (stack.isEmpty() || !hasSafeDurability(stack)) {
             return 0.0F;
         }
-        return armor.damageReduceAmount * 10.0F + armor.toughness * 4.0F;
+        float base = 0.0F;
+        if (stack.getItem() instanceof ItemArmor armor) {
+            base = armor.damageReduceAmount * 10.0F + armor.toughness * 4.0F;
+        } else {
+            for (EntityEquipmentSlot slot : new EntityEquipmentSlot[] {
+                    EntityEquipmentSlot.HEAD, EntityEquipmentSlot.CHEST, EntityEquipmentSlot.LEGS, EntityEquipmentSlot.FEET}) {
+                for (AttributeModifier mod : stack.getAttributeModifiers(slot)
+                        .get(SharedMonsterAttributes.ARMOR.getName())) {
+                    base += (float) mod.getAmount() * 10.0F;
+                }
+                for (AttributeModifier mod : stack.getAttributeModifiers(slot)
+                        .get(SharedMonsterAttributes.ARMOR_TOUGHNESS.getName())) {
+                    base += (float) mod.getAmount() * 4.0F;
+                }
+            }
+        }
+        if (base <= 0.0F) {
+            return 0.0F;
+        }
+        float enchBonus = net.minecraft.enchantment.EnchantmentHelper.getEnchantmentLevel(
+                net.minecraft.init.Enchantments.PROTECTION, stack) * 4.0F
+                + net.minecraft.enchantment.EnchantmentHelper.getEnchantmentLevel(
+                        net.minecraft.init.Enchantments.UNBREAKING, stack) * 1.5F
+                + net.minecraft.enchantment.EnchantmentHelper.getEnchantmentLevel(
+                        net.minecraft.init.Enchantments.MENDING, stack) * 6.0F;
+        if (net.minecraft.enchantment.EnchantmentHelper.hasBindingCurse(stack)) {
+            enchBonus -= 40.0F;
+        }
+        float durabilityFactor = 1.0F;
+        if (stack.isItemStackDamageable() && stack.getMaxDamage() > 0) {
+            float ratio = (float) (stack.getMaxDamage() - stack.getItemDamage()) / (float) stack.getMaxDamage();
+            durabilityFactor = 0.75F + 0.25F * Math.max(0.0F, Math.min(1.0F, ratio));
+        }
+        return Math.max(0.01F, (base + enchBonus) * durabilityFactor);
     }
 
     public static void equipBestWeapon(EntityAutomaton automaton) {
@@ -442,13 +498,13 @@ public final class EquipmentSelector {
             automaton.cancelEating();
         }
         ItemStack current = automaton.getHeldItemMainhand();
-        if (com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(current)) {
+        if (com.x4yi.automata.movement.construction.ScaffoldPolicy.isValidScaffoldBlock(current)) {
             return true;
         }
         IItemHandlerModifiable inv = automaton.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack candidate = inv.getStackInSlot(i);
-            if (com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(candidate)) {
+            if (com.x4yi.automata.movement.construction.ScaffoldPolicy.isValidScaffoldBlock(candidate)) {
                 swapMainHandWithSlot(automaton, inv, i);
                 return true;
             }
@@ -463,13 +519,13 @@ public final class EquipmentSelector {
     public static int countScaffoldBlocks(EntityAutomaton automaton) {
         int total = 0;
         ItemStack current = automaton.getHeldItemMainhand();
-        if (com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(current)) {
+        if (com.x4yi.automata.movement.construction.ScaffoldPolicy.isValidScaffoldBlock(current)) {
             total += current.getCount();
         }
         IItemHandlerModifiable inv = automaton.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
             ItemStack candidate = inv.getStackInSlot(i);
-            if (com.x4yi.automata.movement.BlockPlacementService.isValidScaffoldBlock(candidate)) {
+            if (com.x4yi.automata.movement.construction.ScaffoldPolicy.isValidScaffoldBlock(candidate)) {
                 total += candidate.getCount();
             }
         }
@@ -480,13 +536,25 @@ public final class EquipmentSelector {
         if (stack.isEmpty()) {
             return 1.0D;
         }
-        double total = 1.0D;
+        double base = 1.0D;
+        double addPercent = 0.0D;
+        double mulTotal = 1.0D;
         Collection<AttributeModifier> modifiers =
                 stack.getAttributeModifiers(EntityEquipmentSlot.MAINHAND)
                         .get(SharedMonsterAttributes.ATTACK_DAMAGE.getName());
         for (AttributeModifier mod : modifiers) {
-            total += mod.getAmount();
+            int op = mod.getOperation();
+            if (op == 0) {
+                base += mod.getAmount();
+            } else if (op == 1) {
+                addPercent += mod.getAmount();
+            } else if (op == 2) {
+                mulTotal *= (1.0D + mod.getAmount());
+            }
         }
+        double total = base * (1.0D + addPercent) * mulTotal;
+        total += net.minecraft.enchantment.EnchantmentHelper.getModifierForCreature(
+                stack, net.minecraft.entity.EnumCreatureAttribute.UNDEFINED);
         return total;
     }
 
@@ -533,25 +601,64 @@ public final class EquipmentSelector {
         if (slot >= inv.getSlots() || inv.getStackInSlot(slot).isEmpty()) {
             return false;
         }
-        swapMainHandWithSlot(automaton, inv, slot);
+        if (!swapMainHandWithSlot(automaton, inv, slot)) {
+            return false;
+        }
         clearOffhandIfTwoHanded(automaton, inv);
         return true;
     }
 
-    private static void swapMainHandWithSlot(EntityAutomaton automaton, IItemHandlerModifiable inv, int slot) {
-        ItemStack current = automaton.getHeldItemMainhand().copy();
-        ItemStack chosen = inv.extractItem(slot, inv.getStackInSlot(slot).getCount(), false);
-        automaton.setHeldItem(EnumHand.MAIN_HAND, chosen);
-        if (!current.isEmpty()) {
-            ItemStack remainder = inv.insertItem(slot, current, false);
-            if (!remainder.isEmpty()) {
-                for (int i = 0; i < inv.getSlots() && !remainder.isEmpty(); i++) {
-                    remainder = inv.insertItem(i, remainder, false);
-                }
-                if (!remainder.isEmpty()) {
-                    automaton.entityDropItem(remainder, 0.0F);
-                }
-            }
+    public static boolean canStoreStackAfterEmptyingSlot(IItemHandlerModifiable inv, int emptiedSlot, ItemStack toStore) {
+        if (toStore.isEmpty()) {
+            return true;
         }
+        int remaining = toStore.getCount();
+        int maxStack = Math.min(toStore.getMaxStackSize(), inv.getSlotLimit(emptiedSlot));
+        if (inv.isItemValid(emptiedSlot, toStore)) {
+            remaining -= Math.min(remaining, maxStack);
+        }
+        if (remaining <= 0) {
+            return true;
+        }
+        ItemStack probe = toStore.copy();
+        probe.setCount(remaining);
+        for (int i = 0; i < inv.getSlots() && !probe.isEmpty(); i++) {
+            if (i == emptiedSlot) {
+                continue;
+            }
+            probe = inv.insertItem(i, probe, true);
+        }
+        return probe.isEmpty();
+    }
+
+    private static boolean swapMainHandWithSlot(EntityAutomaton automaton, IItemHandlerModifiable inv, int slot) {
+        ItemStack current = automaton.getHeldItemMainhand().copy();
+        ItemStack slotStack = inv.getStackInSlot(slot);
+        if (slotStack.isEmpty()) {
+            return false;
+        }
+        if (!current.isEmpty() && !canStoreStackAfterEmptyingSlot(inv, slot, current)) {
+            return false;
+        }
+        ItemStack chosen = inv.extractItem(slot, slotStack.getCount(), false);
+        if (chosen.isEmpty()) {
+            return false;
+        }
+        if (current.isEmpty()) {
+            automaton.setHeldItem(EnumHand.MAIN_HAND, chosen);
+            return true;
+        }
+        ItemStack remainder = inv.insertItem(slot, current, false);
+        for (int i = 0; i < inv.getSlots() && !remainder.isEmpty(); i++) {
+            if (i == slot) {
+                continue;
+            }
+            remainder = inv.insertItem(i, remainder, false);
+        }
+        if (!remainder.isEmpty()) {
+            automaton.entityDropItem(remainder, 0.0F);
+        }
+        automaton.setHeldItem(EnumHand.MAIN_HAND, chosen);
+        return true;
     }
 }

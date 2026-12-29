@@ -38,11 +38,16 @@ public final class ModdedOreCatalog {
             "thermalfoundation:ore_fluid",
             "tconstruct:ore",
             "mekanism:oreblock",
-            "ic2:resource",
+            "ic2:resource@1",
+            "ic2:resource@2",
+            "ic2:resource@3",
+            "ic2:resource@4",
             "immersiveengineering:ore",
             "appliedenergistics2:quartz_ore",
             "appliedenergistics2:charged_quartz_ore",
-            "forestry:resources",
+            "forestry:resources@0",
+            "forestry:resources@1",
+            "forestry:resources@2",
             "railcraft:ore",
             "railcraft:ore_metal",
             "railcraft:ore_magic",
@@ -62,7 +67,7 @@ public final class ModdedOreCatalog {
             "thaumcraft:crystal_perditio",
             "astralsorcery:blockcustomore",
             "astralsorcery:blockcustomsandore",
-            "actuallyadditions:block_misc",
+            "actuallyadditions:block_misc@3",
             "mysticalagriculture:inferium_ore",
             "mysticalagriculture:prosperity_ore",
             "mysticalagriculture:nether_inferium_ore",
@@ -116,11 +121,26 @@ public final class ModdedOreCatalog {
             "erebus:ore_copper",
             "erebus:ore_tin",
             "erebus:ore_aluminum",
-            "galacticraftcore:basic_block_core",
-            "galacticraftcore:basic_block_moon",
-            "galacticraftplanets:mars",
-            "galacticraftplanets:asteroids_block",
-            "galacticraftplanets:venus",
+            "galacticraftcore:basic_block_core@5",
+            "galacticraftcore:basic_block_core@6",
+            "galacticraftcore:basic_block_core@7",
+            "galacticraftcore:basic_block_core@8",
+            "galacticraftcore:basic_block_moon@0",
+            "galacticraftcore:basic_block_moon@1",
+            "galacticraftcore:basic_block_moon@2",
+            "galacticraftplanets:mars@0",
+            "galacticraftplanets:mars@1",
+            "galacticraftplanets:mars@2",
+            "galacticraftplanets:mars@3",
+            "galacticraftplanets:asteroids_block@3",
+            "galacticraftplanets:asteroids_block@4",
+            "galacticraftplanets:asteroids_block@5",
+            "galacticraftplanets:venus@6",
+            "galacticraftplanets:venus@7",
+            "galacticraftplanets:venus@8",
+            "galacticraftplanets:venus@9",
+            "galacticraftplanets:venus@10",
+            "galacticraftplanets:venus@11",
             "metallurgy:adamantine_ore",
             "metallurgy:alduorite_ore",
             "metallurgy:astralsilver_ore",
@@ -325,9 +345,6 @@ public final class ModdedOreCatalog {
         if (block instanceof BlockOre || block instanceof BlockRedstoneOre || block == Blocks.QUARTZ_ORE) {
             return true;
         }
-        if (reg != null && activeRules.isIncluded(reg.toString(), stateMeta)) {
-            return true;
-        }
         Item item = Item.getItemFromBlock(block);
         if (item != net.minecraft.init.Items.AIR) {
             int meta = block.damageDropped(state);
@@ -342,13 +359,40 @@ public final class ModdedOreCatalog {
                 }
             }
         }
+        if (reg != null) {
+            String regStr = reg.toString();
+            if (matchesConfigFallback(regStr, stateMeta) || activeRules.isIncluded(regStr, stateMeta)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean matchesConfigFallback(String registryId, int meta) {
+        String[] extra = com.x4yi.automata.config.AutomataConfig.extraModdedOres;
+        if (extra == null || extra.length == 0 || registryId == null) {
+            return false;
+        }
+        String withMeta = meta >= 0 ? registryId + "@" + meta : null;
+        for (String entry : extra) {
+            if (entry == null) {
+                continue;
+            }
+            String trimmed = entry.trim();
+            if (trimmed.equalsIgnoreCase(registryId) || (withMeta != null && trimmed.equalsIgnoreCase(withMeta))) {
+                return true;
+            }
+        }
         return false;
     }
 
     private static boolean hasOreDictPrefix(ItemStack stack, String prefix) {
+        int prefixLen = prefix.length();
         for (int id : OreDictionary.getOreIDs(stack)) {
             String name = OreDictionary.getOreName(id);
-            if (name != null && name.startsWith(prefix)) {
+            if (name != null
+                    && name.startsWith(prefix)
+                    && (name.length() == prefixLen || Character.isUpperCase(name.charAt(prefixLen)))) {
                 return true;
             }
         }

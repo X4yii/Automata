@@ -16,6 +16,7 @@ public final class TaskCompletionService {
                 && LogisticsService.tryDepositSurplus(ctx)) {
             return;
         }
+        net.minecraft.util.ResourceLocation finishedJobId = cfg.getJobId();
         EntityAutomaton bot = ctx.getAutomaton();
         ctx.stopNavigation();
         ctx.resetMining();
@@ -23,13 +24,20 @@ public final class TaskCompletionService {
         cfg.setJobId(AutomatonBuiltInJobs.IDLE);
 
         if (bot.getOwnerUuid() != null) {
-            EntityPlayer owner = ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid());
+            net.minecraft.server.MinecraftServer server = ctx.getWorld().getMinecraftServer();
+            EntityPlayer owner = server != null
+                    ? server.getPlayerList().getPlayerByUUID(bot.getOwnerUuid())
+                    : ctx.getWorld().getPlayerEntityByUUID(bot.getOwnerUuid());
             if (owner != null) {
+                com.x4yi.automata.api.JobDescriptor descriptor = com.x4yi.automata.api.AutomataAPI.getJob(finishedJobId);
+                Object displayArg = descriptor != null
+                        ? new TextComponentTranslation(descriptor.getTitleKey())
+                        : taskDisplayName;
                 owner.sendStatusMessage(
                         new TextComponentTranslation(
                                 "message.automata.task_completed",
                                 bot.getEntityId(),
-                                taskDisplayName),
+                                displayArg),
                         true);
             }
         }

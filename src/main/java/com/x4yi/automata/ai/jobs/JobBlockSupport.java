@@ -32,8 +32,12 @@ public final class JobBlockSupport {
 
     private JobBlockSupport() {}
 
-    static boolean isWithinReach(EntityAutomaton bot, BlockPos target) {
-        if (bot.getDistanceSqToCenter(target) > INTERACT_REACH_SQ) {
+    static boolean isWithinReachDistance(EntityAutomaton bot, BlockPos target) {
+        return bot.getDistanceSqToCenter(target) <= INTERACT_REACH_SQ;
+    }
+
+    public static boolean isWithinReach(EntityAutomaton bot, BlockPos target) {
+        if (!isWithinReachDistance(bot, target)) {
             return false;
         }
         if (bot.world instanceof WorldServer worldServer) {
@@ -43,7 +47,7 @@ public final class JobBlockSupport {
     }
 
     @Nullable
-    static BlockPos findBlockingBlockOnSight(EntityAutomaton bot, WorldServer world, BlockPos target) {
+    public static BlockPos findBlockingBlockOnSight(EntityAutomaton bot, WorldServer world, BlockPos target) {
         Vec3d eyes = new Vec3d(bot.posX, bot.posY + bot.getEyeHeight(), bot.posZ);
         Vec3d center = new Vec3d(target.getX() + 0.5D, target.getY() + 0.5D, target.getZ() + 0.5D);
         RayTraceResult centerHit = world.rayTraceBlocks(eyes, center, false, true, false);
@@ -95,22 +99,21 @@ public final class JobBlockSupport {
     }
 
     static boolean tryReserve(AutomatonAIContext ctx, BlockPos pos) {
-        if (!ctx.getTaskConfig().isSquadCooperation()) {
-            return true;
-        }
-        return ctx.getBlackboard().tryReserveBlock(ctx.getAutomaton().getEntityId(), pos, ctx.getWorldTime());
+        return JobReservationHelper.tryReserveApproaching(ctx, pos);
     }
 
     static void release(AutomatonAIContext ctx, BlockPos pos) {
-        if (ctx.getTaskConfig().isSquadCooperation()) {
-            ctx.getBlackboard().releaseBlock(ctx.getAutomaton().getEntityId(), pos);
-        }
+        JobReservationHelper.release(ctx, pos);
     }
 
     static boolean breakBlockWithBestTool(AutomatonAIContext ctx, BlockPos pos) {
         EntityAutomaton bot = ctx.getAutomaton();
         WorldServer world = ctx.getWorld();
+        IBlockState state = world.getBlockState(pos);
         updateNeededToolForBlock(bot, world, pos);
+        if (!canHarvestBlockWithAvailableTool(bot, world, pos, state)) {
+            return false;
+        }
         bot.motionX *= 0.4D;
         bot.motionZ *= 0.4D;
         bot.setMoveForward(0.0F);
@@ -123,11 +126,28 @@ public final class JobBlockSupport {
         if (MiningProgressController.shouldDeferMiningInAir(bot.onGround, bot.isInWater(), bot.isOnLadder())) {
             return false;
         }
+        JobReservationHelper.tryReserveBreaking(ctx, pos);
         boolean broken = ctx.getMiningController().stepBreakBlock(world, bot, pos);
         if (broken) {
             release(ctx, pos);
         }
         return broken;
+    }
+
+    public static boolean canHarvestBlockWithAvailableTool(
+            EntityAutomaton bot,
+            WorldServer world,
+            BlockPos pos,
+            IBlockState state) {
+        if (state.getMaterial().isToolNotRequired()) {
+            return true;
+        }
+        String toolClass = state.getBlock().getHarvestTool(state);
+        int requiredLevel = state.getBlock().getHarvestLevel(state);
+        if (toolClass == null || requiredLevel < 0) {
+            return true;
+        }
+        return hasHarvestToolWithLevel(bot, toolClass, requiredLevel, state);
     }
 
     private static void updateNeededToolForBlock(EntityAutomaton bot, WorldServer world, BlockPos pos) {
@@ -137,6 +157,7 @@ public final class JobBlockSupport {
             bot.clearNeededTool();
             return;
         }
+        int requiredLevel = Math.max(0, state.getBlock().getHarvestLevel(state));
         byte code = switch (toolClass) {
             case "pickaxe" -> EntityAutomaton.NEEDED_TOOL_PICKAXE;
             case "axe" -> EntityAutomaton.NEEDED_TOOL_AXE;
@@ -147,22 +168,43 @@ public final class JobBlockSupport {
             bot.clearNeededTool();
             return;
         }
-        if (hasHarvestToolInInventory(bot, toolClass)) {
+        if (hasHarvestToolWithLevel(bot, toolClass, requiredLevel, state)) {
             bot.clearNeededTool();
         } else {
             bot.setNeededTool(code);
         }
     }
 
-    private static boolean hasHarvestToolInInventory(EntityAutomaton bot, String toolClass) {
+    private static boolean hasHarvestToolWithLevel(
+            EntityAutomaton bot,
+            String toolClass,
+            int requiredLevel,
+            IBlockState state) {
+        if (matchesHarvestTool(bot.getHeldItemMainhand(), toolClass, requiredLevel, state)) {
+            return true;
+        }
         IItemHandlerModifiable inv = bot.getInventory().getCombinedInventory();
         for (int i = 0; i < inv.getSlots(); i++) {
-            ItemStack stack = inv.getStackInSlot(i);
-            if (!stack.isEmpty() && stack.getItem().getToolClasses(stack).contains(toolClass)) {
+            if (matchesHarvestTool(inv.getStackInSlot(i), toolClass, requiredLevel, state)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean matchesHarvestTool(
+            ItemStack stack,
+            String toolClass,
+            int requiredLevel,
+            IBlockState state) {
+        if (stack.isEmpty() || !com.x4yi.automata.ai.EquipmentSelector.hasSafeDurability(stack)) {
+            return false;
+        }
+        int level = stack.getItem().getHarvestLevel(stack, toolClass, null, state);
+        if (level >= requiredLevel) {
+            return true;
+        }
+        return stack.canHarvestBlock(state);
     }
 
     static boolean useMatchingInventoryItemOnFace(
@@ -334,20 +376,162 @@ public final class JobBlockSupport {
         return world.isAirBlock(pos) || world.getBlockState(pos).getCollisionBoundingBox(world, pos) == null;
     }
 
+    public static final int AUTO_LIGHT_THRESHOLD = 7;
+    private static final int MIN_TORCH_LIGHT_VALUE = 10;
+    private static final double BASE_DEPENDENT_MAX_Y = 0.25D;
+
     public static boolean isBlockBlacklisted(net.minecraft.block.state.IBlockState state) {
-        net.minecraft.util.ResourceLocation reg = state.getBlock().getRegistryName();
-        if (reg == null) {
+        return com.x4yi.automata.config.AutomataConfig.isBlockBlacklisted(state.getBlock());
+    }
+
+    public static boolean isTorchBlock(WorldServer world, BlockPos pos, net.minecraft.block.state.IBlockState state) {
+        net.minecraft.block.Block block = state.getBlock();
+        if (block instanceof net.minecraft.block.BlockTorch) {
+            return true;
+        }
+        Material mat = state.getMaterial();
+        if (mat.isLiquid()
+                || mat == Material.FIRE
+                || mat == Material.PORTAL
+                || com.x4yi.automata.movement.HazardBlockClassifier.isCustomFireBlock(world, pos, state)) {
             return false;
         }
-        String id = reg.toString();
-        for (String blocked : com.x4yi.automata.config.AutomataConfig.blockBlacklist) {
-            if (id.equals(blocked)) {
+        return !state.isFullCube()
+                && !state.isOpaqueCube()
+                && !block.hasTileEntity(state)
+                && state.getCollisionBoundingBox(world, pos) == null
+                && state.getLightValue(world, pos) >= MIN_TORCH_LIGHT_VALUE;
+    }
+
+    public static boolean isTorchItem(net.minecraft.item.ItemStack stack) {
+        if (stack.isEmpty() || !(stack.getItem() instanceof net.minecraft.item.ItemBlock itemBlock)) {
+            return false;
+        }
+        net.minecraft.block.Block block = itemBlock.getBlock();
+        if (block instanceof net.minecraft.block.BlockTorch) {
+            return true;
+        }
+        int[] oreIds = net.minecraftforge.oredict.OreDictionary.getOreIDs(stack);
+        for (int oreId : oreIds) {
+            if ("torch".equalsIgnoreCase(net.minecraftforge.oredict.OreDictionary.getOreName(oreId))) {
                 return true;
             }
         }
-        return false;
+        net.minecraft.block.state.IBlockState def = block.getDefaultState();
+        return !def.isFullCube()
+                && !def.isOpaqueCube()
+                && !block.hasTileEntity(def)
+                && def.getLightValue() >= MIN_TORCH_LIGHT_VALUE;
     }
 
-    record AreaBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {}
+    public static boolean isBaseDependentBlock(WorldServer world, BlockPos pos, net.minecraft.block.state.IBlockState state) {
+        net.minecraft.block.Block block = state.getBlock();
+        Material mat = state.getMaterial();
+        if (mat == Material.AIR
+                || mat.isLiquid()
+                || mat == Material.WEB
+                || block instanceof net.minecraft.block.BlockVine
+                || state.isFullCube()
+                || state.isOpaqueCube()
+                || block.hasTileEntity(state)
+                || isTorchBlock(world, pos, state)) {
+            return false;
+        }
+        if (block instanceof net.minecraft.block.BlockDoor
+                || block instanceof net.minecraft.block.BlockTrapDoor
+                || block instanceof net.minecraft.block.BlockFence
+                || block instanceof net.minecraft.block.BlockFenceGate
+                || block instanceof net.minecraft.block.BlockWall
+                || block instanceof net.minecraft.block.BlockSlab
+                || block instanceof net.minecraft.block.BlockStairs
+                || block instanceof net.minecraft.block.BlockLadder
+                || block instanceof net.minecraft.block.BlockTripWire
+                || block instanceof net.minecraft.block.BlockButton
+                || block instanceof net.minecraft.block.BlockLever) {
+            return false;
+        }
+        if (block instanceof net.minecraftforge.common.IPlantable
+                || mat == Material.PLANTS
+                || mat == Material.SNOW
+                || mat == Material.CARPET
+                || mat == Material.CIRCUITS) {
+            return true;
+        }
+        net.minecraft.util.math.AxisAlignedBB box = state.getCollisionBoundingBox(world, pos);
+        return box == null || box.maxY <= BASE_DEPENDENT_MAX_Y;
+    }
+
+    public static boolean tryIlluminateDarkSpot(AutomatonAIContext ctx) {
+        EntityAutomaton bot = ctx.getAutomaton();
+        WorldServer world = ctx.getWorld();
+        if (!bot.onGround || bot.isInWater() || bot.isInLava()) {
+            return false;
+        }
+        BlockPos feet = bot.getPosition();
+        if (!world.isBlockLoaded(feet) || feet.getY() <= 1 || feet.getY() >= 254) {
+            return false;
+        }
+        if (world.getLightFromNeighbors(feet) > AUTO_LIGHT_THRESHOLD) {
+            return false;
+        }
+        net.minecraft.block.state.IBlockState feetState = world.getBlockState(feet);
+        if (feetState.getMaterial().isLiquid()
+                || (!world.isAirBlock(feet) && !feetState.getBlock().isReplaceable(world, feet))) {
+            return false;
+        }
+        BlockPos support = feet.down();
+        if (!world.isBlockLoaded(support) || !world.isSideSolid(support, net.minecraft.util.EnumFacing.UP)) {
+            return false;
+        }
+        if (!com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(world, bot, feet)) {
+            return false;
+        }
+        net.minecraft.item.ItemStack torch = extractTorchFromBot(bot, world, feet);
+        if (torch.isEmpty() || !(torch.getItem() instanceof net.minecraft.item.ItemBlock itemBlock)) {
+            return false;
+        }
+        net.minecraft.block.Block torchBlock = itemBlock.getBlock();
+        int meta = itemBlock.getMetadata(torch.getMetadata());
+        net.minecraft.block.state.IBlockState placedState = torchBlock.getStateFromMeta(meta);
+        world.setBlockState(feet, placedState, 3);
+        com.x4yi.automata.navigation.WorldCacheManager.invalidateBlock(world, feet);
+        bot.swingArm(net.minecraft.util.EnumHand.MAIN_HAND);
+        world.playSound(
+                null, feet,
+                torchBlock.getSoundType(placedState, world, feet, bot).getPlaceSound(),
+                net.minecraft.util.SoundCategory.BLOCKS, 0.7F, 1.0F);
+        return true;
+    }
+
+    private static net.minecraft.item.ItemStack extractTorchFromBot(EntityAutomaton bot, WorldServer world, BlockPos feet) {
+        net.minecraftforge.items.IItemHandlerModifiable main = bot.getInventory().getMainInventory();
+        for (int i = 0; i < main.getSlots(); i++) {
+            net.minecraft.item.ItemStack s = main.getStackInSlot(i);
+            if (isPlaceableTorchItem(s, world, feet)) {
+                return main.extractItem(i, 1, false);
+            }
+        }
+        net.minecraftforge.items.IItemHandlerModifiable bp = bot.getInventory().getBackpackHandler();
+        if (bp != null) {
+            for (int i = 0; i < bp.getSlots(); i++) {
+                net.minecraft.item.ItemStack s = bp.getStackInSlot(i);
+                if (isPlaceableTorchItem(s, world, feet)) {
+                    return bp.extractItem(i, 1, false);
+                }
+            }
+        }
+        return net.minecraft.item.ItemStack.EMPTY;
+    }
+
+    private static boolean isPlaceableTorchItem(net.minecraft.item.ItemStack stack, WorldServer world, BlockPos feet) {
+        if (!isTorchItem(stack) || !(stack.getItem() instanceof net.minecraft.item.ItemBlock itemBlock)) {
+            return false;
+        }
+        net.minecraft.block.Block block = itemBlock.getBlock();
+        net.minecraft.block.state.IBlockState state = block.getStateFromMeta(itemBlock.getMetadata(stack.getMetadata()));
+        return state.getCollisionBoundingBox(world, feet) == null && block.canPlaceBlockAt(world, feet);
+    }
+
+    public record AreaBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {}
 }
 
