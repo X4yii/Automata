@@ -319,16 +319,35 @@ public final class FakePlayerService {
             float hitX,
             float hitY,
             float hitZ) {
+        return tryUseItemOnBlock(world, automaton, hand, pos, facing, hitX, hitY, hitZ, false);
+    }
+
+    public static EnumActionResult tryUseItemOnBlock(
+            WorldServer world,
+            EntityAutomaton automaton,
+            EnumHand hand,
+            BlockPos pos,
+            EnumFacing facing,
+            float hitX,
+            float hitY,
+            float hitZ,
+            boolean ignoreSelfCollision) {
         if (!world.isBlockLoaded(pos)) {
             return EnumActionResult.FAIL;
         }
         return FakePlayerSessionManager.runGuarded(world, automaton, "tryUseItemOnBlock", EnumActionResult.FAIL, true, fake -> {
             ItemStack stack = fake.getHeldItem(hand);
-            if (stack.isEmpty()) {
-                return EnumActionResult.PASS;
+            boolean prevPrevent = automaton.preventEntitySpawning;
+            if (ignoreSelfCollision) {
+                automaton.preventEntitySpawning = false;
             }
-            EnumActionResult result = fake.interactionManager.processRightClickBlock(
-                    fake, world, stack, hand, pos, facing, hitX, hitY, hitZ);
+            EnumActionResult result;
+            try {
+                result = fake.interactionManager.processRightClickBlock(
+                        fake, world, stack, hand, pos, facing, hitX, hitY, hitZ);
+            } finally {
+                automaton.preventEntitySpawning = prevPrevent;
+            }
             FakePlayerSessionManager.syncEquipmentBack(fake, automaton);
             if (result == EnumActionResult.SUCCESS) {
                 WorldCacheManager.invalidateBlock(world, pos.offset(facing));
@@ -349,7 +368,14 @@ public final class FakePlayerService {
             fake.setSprinting(!isCrit && automaton.isSprinting());
             applyAttackCooldownTicks(fake, automaton.getTicksSinceLastAttack());
             fake.attackTargetEntityWithCurrentItem(target);
-            if (target instanceof EntityLivingBase livingTarget) {
+            EntityLivingBase livingTarget = null;
+            if (target instanceof EntityLivingBase directLiving) {
+                livingTarget = directLiving;
+            } else if (target instanceof net.minecraft.entity.MultiPartEntityPart part
+                    && part.parent instanceof EntityLivingBase parentLiving) {
+                livingTarget = parentLiving;
+            }
+            if (livingTarget != null) {
                 if (livingTarget.getRevengeTarget() == fake) {
                     livingTarget.setRevengeTarget(automaton);
                 }

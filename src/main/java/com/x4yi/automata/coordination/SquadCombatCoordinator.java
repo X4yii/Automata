@@ -336,7 +336,7 @@ final class SquadCombatCoordinator {
                     }
                 }
             }
-            if (totalMelee <= 0) {
+            if (totalMelee <= 1) {
                 return Double.NaN;
             }
             double baseAngle = (((targetId * 2654435761L) & 0xFFFFL) / 65536.0D) * (Math.PI * 2.0D);

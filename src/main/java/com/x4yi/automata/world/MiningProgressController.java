@@ -56,6 +56,7 @@ public final class MiningProgressController {
         automaton.swingArm(EnumHand.MAIN_HAND);
         float delta = FakePlayerService.getBlockBreakDelta(world, automaton, state, pos);
         if (delta <= 0.0F) {
+            reset(world, automaton);
             return false;
         }
         progress = advanceProgress(progress, delta);

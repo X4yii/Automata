@@ -14,6 +14,7 @@ import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 import net.minecraftforge.common.ForgeChunkManager;
 
@@ -32,6 +33,8 @@ public class AutomatonChunkLoader {
     private int lastCenterChunkX = Integer.MIN_VALUE;
     private int lastCenterChunkZ = Integer.MIN_VALUE;
     private int lastRadius = -1;
+    private int lastOwnerCheckTick = Integer.MIN_VALUE;
+    private boolean cachedOwnerPresent;
 
     @Nullable
     private ChunkPos extraWorkChunk;
@@ -53,16 +56,13 @@ public class AutomatonChunkLoader {
             return;
         }
         if (automaton.isDowned() || !isOwnerPresentAndAlive()) {
+            AutomatonLifecycleGuard.ensureAddedToChunk(automaton);
             releaseAll();
             return;
         }
-        int centerX = automaton.chunkCoordX;
-        int centerZ = automaton.chunkCoordZ;
+        int centerX = MathHelper.floor(automaton.posX) >> 4;
+        int centerZ = MathHelper.floor(automaton.posZ) >> 4;
         int radius = Math.max(0, AutomataConfig.chunkLoadRadius);
-        if (radius == 0 && extraWorkChunk == null) {
-            releaseAll();
-            return;
-        }
 
         if (centerX == lastCenterChunkX && centerZ == lastCenterChunkZ && radius == lastRadius) {
             return;
@@ -115,12 +115,22 @@ public class AutomatonChunkLoader {
 
     private boolean isOwnerPresentAndAlive() {
         java.util.UUID ownerUuid = automaton.getOwnerUuid();
+        if (ownerUuid == null) {
+            cachedOwnerPresent = false;
+            return false;
+        }
+        if (lastOwnerCheckTick != Integer.MIN_VALUE && automaton.ticksExisted - lastOwnerCheckTick < 20) {
+            return cachedOwnerPresent;
+        }
+        lastOwnerCheckTick = automaton.ticksExisted;
         MinecraftServer server = automaton.world.getMinecraftServer();
-        if (ownerUuid == null || server == null) {
+        if (server == null) {
+            cachedOwnerPresent = false;
             return false;
         }
         EntityPlayerMP owner = server.getPlayerList().getPlayerByUUID(ownerUuid);
-        return owner != null && owner.isEntityAlive();
+        cachedOwnerPresent = owner != null && owner.isEntityAlive();
+        return cachedOwnerPresent;
     }
 
     public boolean isChunkCovered(int chunkX, int chunkZ) {

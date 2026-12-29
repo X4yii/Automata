@@ -1,602 +1,236 @@
-
 package com.x4yi.automata.coordination;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.objects.ObjectIterator;
-
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
-
-import com.x4yi.automata.navigation.PackedPos;
 
 public class SquadBlackboard {
 
-    private static final long DEFAULT_RESERVATION_TTL_TICKS = 100L;
-
-    private final Long2ObjectOpenHashMap<BlockReservation> blockReservations = new Long2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<DownedAlert> downedAllies = new Int2ObjectOpenHashMap<>();
+    private final BlockReservationStore blockReservations = new BlockReservationStore();
+    private final SquadSectorStore sectorAssignments = new SquadSectorStore();
+    private final BuildClaimStore buildClaims = new BuildClaimStore();
+    private final SquadAlertStore alerts = new SquadAlertStore();
+    private final SquadExchangeStore exchanges = new SquadExchangeStore();
     private final SquadCombatCoordinator combatCoordinator = new SquadCombatCoordinator();
-    private final Int2ObjectOpenHashMap<ReviveAlert> activeRevives = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<ItemExchangeOffer> activeExchanges = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<HazardZoneAlert> activeHazardZones = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<BuildSpaceClaim> activeBuildClaims = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<VengeanceClaim> vengeanceSlamClaims = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<PriorityAlert> priorityTargets = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<CachedThreatEntry> threatProfileCache = new Int2ObjectOpenHashMap<>();
+    private final RouteProtectionRegistry routeProtection = new RouteProtectionRegistry();
+    private final BuilderElection builderElection = new BuilderElection();
+    private final AtomicLong lastPrunedTick = new AtomicLong(-1L);
 
-    public boolean tryReserveBlock(int entityId, BlockPos pos, long worldTime) {
-        return tryReserveBlock(entityId, pos, worldTime, DEFAULT_RESERVATION_TTL_TICKS);
+    public boolean tryReserveBlock(int entityId, BlockPos pos, double selfDistSq, boolean activelyBreaking, boolean canInteractNow, long worldTime, long ttlTicks) {
+        return blockReservations.tryReserve(entityId, pos, selfDistSq, activelyBreaking, canInteractNow, worldTime, ttlTicks);
     }
 
-    public synchronized boolean tryReserveBlock(int entityId, BlockPos pos, long worldTime, long ttlTicks) {
-        long key = PackedPos.pack(pos.getX(), pos.getY(), pos.getZ());
-        long expiresAt = worldTime + Math.max(1L, ttlTicks);
-        BlockReservation existing = blockReservations.get(key);
-        if (existing == null || existing.expiresAtTick <= worldTime || existing.ownerEntityId == entityId) {
-            blockReservations.put(key, new BlockReservation(entityId, expiresAt));
-            return true;
-        }
-        return false;
+    public void releaseBlock(int entityId, BlockPos pos) { blockReservations.release(entityId, pos); }
+
+    public boolean isReservedByOther(int entityId, BlockPos pos, double selfDistSq, boolean canInteractNow, long worldTime) {
+        return blockReservations.isReservedByOther(entityId, pos, selfDistSq, canInteractNow, worldTime);
     }
 
-    public synchronized void releaseBlock(int entityId, BlockPos pos) {
-        long key = PackedPos.pack(pos.getX(), pos.getY(), pos.getZ());
-        BlockReservation existing = blockReservations.get(key);
-        if (existing != null && existing.ownerEntityId == entityId) {
-            blockReservations.remove(key);
-        }
+    public SquadSectorAllocator.SectorBounds resolveSector(ResourceLocation jobId, int minX, int maxX, int minZ, int maxZ, int botId, double botX, double botZ, long worldTime, long leaseTtlTicks, int minSpan) {
+        return sectorAssignments.resolveSector(jobId, minX, maxX, minZ, maxZ, botId, botX, botZ, worldTime, leaseTtlTicks, minSpan);
     }
 
-    public synchronized boolean isReservedByOther(int entityId, BlockPos pos, long worldTime) {
-        long key = PackedPos.pack(pos.getX(), pos.getY(), pos.getZ());
-        BlockReservation existing = blockReservations.get(key);
-        if (existing == null) {
-            return false;
-        }
-        if (existing.expiresAtTick <= worldTime) {
-            blockReservations.remove(key);
-            return false;
-        }
-        return existing.ownerEntityId != entityId;
-    }
+    public Map<Long, BlockReservation> getActiveReservationsSnapshot() { return blockReservations.getSnapshot(); }
 
-    public synchronized void reportDowned(int entityId, BlockPos pos, long worldTime) {
-        downedAllies.put(entityId, new DownedAlert(pos.toImmutable(), worldTime));
-    }
+    public void reportDowned(int entityId, BlockPos pos, long worldTime) { alerts.reportDowned(entityId, pos, worldTime); }
 
-    public synchronized void clearDowned(int entityId) {
-        downedAllies.remove(entityId);
-    }
-
-    private static final double MAX_DOWNED_SEARCH_DIST_SQ = 4096.0D;
+    public void clearDowned(int entityId) { alerts.clearDowned(entityId); }
 
     @Nullable
     public Map.Entry<Integer, BlockPos> findNearestDowned(int selfEntityId, BlockPos selfPos) {
-        return findNearestDowned(selfEntityId, selfPos, -1L);
+        return alerts.findNearestDowned(selfEntityId, selfPos, -1L, exchanges);
     }
 
     @Nullable
-    public synchronized Map.Entry<Integer, BlockPos> findNearestDowned(int selfEntityId, BlockPos selfPos, long worldTime) {
-        int bestId = -1;
-        BlockPos bestPos = null;
-        double bestDistSq = MAX_DOWNED_SEARCH_DIST_SQ;
-
-        for (Int2ObjectMap.Entry<DownedAlert> entry : downedAllies.int2ObjectEntrySet()) {
-            int candidateId = entry.getIntKey();
-            if (candidateId == selfEntityId) {
-                continue;
-            }
-            if (worldTime >= 0L && isDownedBeingRevivedByOther(selfEntityId, candidateId, worldTime)) {
-                continue;
-            }
-            BlockPos pos = entry.getValue().pos;
-            double distSq = selfPos.distanceSq(pos);
-            if (distSq <= bestDistSq) {
-                bestDistSq = distSq;
-                bestId = candidateId;
-                bestPos = pos;
-            }
-        }
-        return bestPos == null ? null : Map.entry(bestId, bestPos);
+    public Map.Entry<Integer, BlockPos> findNearestDowned(int selfEntityId, BlockPos selfPos, long worldTime) {
+        return alerts.findNearestDowned(selfEntityId, selfPos, worldTime, exchanges);
     }
 
-    public synchronized Map<Long, BlockReservation> getActiveReservationsSnapshot() {
-        Map<Long, BlockReservation> copy = new HashMap<>(blockReservations.size());
-        for (Long2ObjectMap.Entry<BlockReservation> entry : blockReservations.long2ObjectEntrySet()) {
-            copy.put(entry.getLongKey(), entry.getValue());
+    public void pruneExpired(long worldTime) {
+        long prev = lastPrunedTick.get();
+        if (prev == worldTime || !lastPrunedTick.compareAndSet(prev, worldTime)) {
+            return;
         }
-        return Collections.unmodifiableMap(copy);
+        blockReservations.pruneExpired(worldTime);
+        sectorAssignments.pruneExpired(worldTime);
+        buildClaims.pruneExpired(worldTime);
+        alerts.pruneExpired(worldTime);
+        exchanges.pruneExpired(worldTime);
+        synchronized (combatCoordinator) { combatCoordinator.pruneExpired(worldTime); }
+        builderElection.pruneExpired(worldTime);
+        routeProtection.pruneExpired(worldTime);
     }
 
-    public synchronized void pruneExpired(long worldTime) {
-        for (ObjectIterator<Long2ObjectMap.Entry<BlockReservation>> it = blockReservations.long2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        combatCoordinator.pruneExpired(worldTime);
-        for (ObjectIterator<Int2ObjectMap.Entry<DownedAlert>> it = downedAllies.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            DownedAlert alert = it.next().getValue();
-            if (worldTime - alert.reportedTick > 60L) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<ItemExchangeOffer>> it = activeExchanges.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<HazardZoneAlert>> it = activeHazardZones.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<BuildSpaceClaim>> it = activeBuildClaims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<VengeanceClaim>> it = vengeanceSlamClaims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<PriorityAlert>> it = priorityTargets.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<CachedThreatEntry>> it = threatProfileCache.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().expiresAtTick <= worldTime) {
-                it.remove();
-            }
-        }
-    }
-
-    public synchronized void purgeBot(int botEntityId) {
-        downedAllies.remove(botEntityId);
-        activeRevives.remove(botEntityId);
-        activeBuildClaims.remove(botEntityId);
-        for (ObjectIterator<Long2ObjectMap.Entry<BlockReservation>> it = blockReservations.long2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().ownerEntityId == botEntityId) {
-                it.remove();
-            }
-        }
-        combatCoordinator.purgeBot(botEntityId);
-        for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ReviveAlert alert = it.next().getValue();
-            if (alert.reviverEntityId == botEntityId || alert.downedEntityId == botEntityId) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<ItemExchangeOffer>> it = activeExchanges.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ItemExchangeOffer offer = it.next().getValue();
-            if (offer.giverEntityId == botEntityId || offer.receiverEntityId == botEntityId) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<VengeanceClaim>> it = vengeanceSlamClaims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().botEntityId == botEntityId) {
-                it.remove();
-            }
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<PriorityAlert>> it = priorityTargets.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            if (it.next().getValue().reporterEntityId == botEntityId) {
-                it.remove();
-            }
-        }
+    public void purgeBot(int botEntityId) {
+        blockReservations.purgeBot(botEntityId);
+        sectorAssignments.purgeBot(botEntityId);
+        buildClaims.purgeBot(botEntityId);
+        alerts.purgeBot(botEntityId);
+        exchanges.purgeBot(botEntityId);
+        synchronized (combatCoordinator) { combatCoordinator.purgeBot(botEntityId); }
+        routeProtection.clearBot(botEntityId);
+        builderElection.purgeBot(botEntityId);
     }
 
     public void reportReviveInProgress(int reviverEntityId, int downedEntityId, BlockPos pos, long worldTime) {
-        reportReviveInProgress(reviverEntityId, downedEntityId, pos, 0.0D, worldTime);
+        exchanges.reportReviveInProgress(reviverEntityId, downedEntityId, pos, 0.0D, worldTime);
     }
 
-    public synchronized void reportReviveInProgress(
-            int reviverEntityId,
-            int downedEntityId,
-            BlockPos pos,
-            double distSq,
-            long worldTime) {
-        activeRevives.put(reviverEntityId, new ReviveAlert(reviverEntityId, downedEntityId, pos.toImmutable(), distSq, worldTime + 20L));
+    public void reportReviveInProgress(int reviverEntityId, int downedEntityId, BlockPos pos, double distSq, long worldTime) {
+        exchanges.reportReviveInProgress(reviverEntityId, downedEntityId, pos, distSq, worldTime);
     }
 
-    public synchronized boolean tryClaimReviveDuty(
-            int reviverEntityId,
-            int downedEntityId,
-            BlockPos pos,
-            double distSq,
-            long worldTime) {
-        for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ReviveAlert alert = it.next().getValue();
-            if (alert.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (alert.downedEntityId == downedEntityId && alert.reviverEntityId != reviverEntityId) {
-                double existingDist = Math.sqrt(Math.max(0.0D, alert.distSq));
-                double candidateDist = Math.sqrt(Math.max(0.0D, distSq));
-                if (candidateDist + 4.0D < existingDist) {
-                    it.remove();
-                    break;
-                }
-                return false;
-            }
-        }
-        reportReviveInProgress(reviverEntityId, downedEntityId, pos, distSq, worldTime);
-        return true;
+    public boolean tryClaimReviveDuty(int reviverEntityId, int downedEntityId, BlockPos pos, double distSq, long worldTime) {
+        return exchanges.tryClaimReviveDuty(reviverEntityId, downedEntityId, pos, distSq, worldTime);
     }
 
-    public synchronized void clearReviveInProgress(int reviverEntityId) {
-        activeRevives.remove(reviverEntityId);
+    public void clearReviveInProgress(int reviverEntityId) { exchanges.clearReviveInProgress(reviverEntityId); }
+
+    @Nullable
+    public ReviveAlert findActiveReviverForSquad(int selfEntityId, long worldTime) {
+        return exchanges.findActiveReviverForSquad(selfEntityId, worldTime);
+    }
+
+    public boolean isDownedBeingRevivedByOther(int selfEntityId, int downedEntityId, long worldTime) {
+        return exchanges.isDownedBeingRevivedByOther(selfEntityId, downedEntityId, worldTime);
     }
 
     @Nullable
-    public synchronized ReviveAlert findActiveReviverForSquad(int selfEntityId, long worldTime) {
-        ReviveAlert nearest = null;
-        for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ReviveAlert alert = it.next().getValue();
-            if (alert.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (alert.reviverEntityId != selfEntityId) {
-                nearest = alert;
-                break;
-            }
-        }
-        return nearest;
-    }
-
-    public synchronized boolean isDownedBeingRevivedByOther(int selfEntityId, int downedEntityId, long worldTime) {
-        for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ReviveAlert alert = it.next().getValue();
-            if (alert.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (alert.downedEntityId == downedEntityId && alert.reviverEntityId != selfEntityId) {
-                return true;
-            }
-        }
-        return false;
+    public ReviveAlert findNearestActiveReviveAlert(int selfEntityId, BlockPos pos, double maxDistSq, long worldTime) {
+        return exchanges.findNearestActiveReviveAlert(selfEntityId, pos, maxDistSq, worldTime);
     }
 
     public boolean tryClaimAttackTurn(int attackerEntityId, int targetEntityId, long worldTime, long ttlTicks) {
         return tryClaimAttackTurn(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime, ttlTicks, false);
     }
 
-    public synchronized boolean tryClaimAttackTurn(
-            int attackerEntityId,
-            int targetEntityId,
-            long worldTime,
-            long ttlTicks,
-            boolean allowFocusFire) {
-        return combatCoordinator.tryClaimAttackTurn(
-                attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime, ttlTicks, allowFocusFire);
+    public boolean tryClaimAttackTurn(int attackerEntityId, int targetEntityId, long worldTime, long ttlTicks, boolean allowFocusFire) {
+        return tryClaimAttackTurn(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime, ttlTicks, allowFocusFire);
     }
 
-    public synchronized boolean tryClaimAttackTurn(
-            int attackerEntityId,
-            int targetEntityId,
-            CombatDomain domain,
-            long worldTime,
-            long ttlTicks,
-            boolean allowFocusFire) {
-        return combatCoordinator.tryClaimAttackTurn(
-                attackerEntityId, targetEntityId, domain, worldTime, ttlTicks, allowFocusFire);
-    }
-
-    public synchronized void releaseAttackTurn(int attackerEntityId, int targetEntityId, long worldTime) {
-        combatCoordinator.releaseAttackTurn(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime);
-    }
-
-    public synchronized void releaseAttackTurn(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime) {
-        combatCoordinator.releaseAttackTurn(attackerEntityId, targetEntityId, domain, worldTime);
-    }
-
-    public synchronized boolean isTurnHeldByOther(int attackerEntityId, int targetEntityId, long worldTime) {
-        return combatCoordinator.isTurnHeldByOther(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime);
-    }
-
-    public synchronized boolean isTurnHeldByOther(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime) {
-        return combatCoordinator.isTurnHeldByOther(attackerEntityId, targetEntityId, domain, worldTime);
-    }
-
-    public synchronized boolean tryBeginExchange(int giverId, int receiverId, BlockPos anchorPos, long worldTime, long ttlTicks) {
-        if (giverId == receiverId) {
-            return false;
-        }
-        for (ObjectIterator<Int2ObjectMap.Entry<ItemExchangeOffer>> it = activeExchanges.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ItemExchangeOffer offer = it.next().getValue();
-            if (offer.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (offer.giverEntityId == giverId
-                    || offer.receiverEntityId == giverId
-                    || offer.giverEntityId == receiverId
-                    || offer.receiverEntityId == receiverId) {
-                return offer.giverEntityId == giverId && offer.receiverEntityId == receiverId;
-            }
-        }
-        ItemExchangeOffer created = new ItemExchangeOffer(
-                giverId, receiverId, ExchangeStage.APPROACHING, anchorPos.toImmutable(), -1L, worldTime + Math.max(1L, ttlTicks));
-        activeExchanges.put(giverId, created);
-        return true;
-    }
-
-    public synchronized void refreshExchange(int giverId, int receiverId, BlockPos anchorPos, long worldTime, long ttlTicks) {
-        ItemExchangeOffer existing = activeExchanges.get(giverId);
-        if (existing != null && existing.receiverEntityId == receiverId && existing.stage == ExchangeStage.APPROACHING) {
-            activeExchanges.put(
-                    giverId,
-                    new ItemExchangeOffer(
-                            giverId, receiverId, ExchangeStage.APPROACHING, anchorPos.toImmutable(), -1L, worldTime + Math.max(1L, ttlTicks)));
+    public boolean tryClaimAttackTurn(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime, long ttlTicks, boolean allowFocusFire) {
+        synchronized (combatCoordinator) {
+            return combatCoordinator.tryClaimAttackTurn(attackerEntityId, targetEntityId, domain, worldTime, ttlTicks, allowFocusFire);
         }
     }
 
-    public synchronized void markExchangeDropped(int giverId, int receiverId, BlockPos dropPos, long worldTime, long ttlTicks) {
-        activeExchanges.put(
-                giverId,
-                new ItemExchangeOffer(
-                        giverId,
-                        receiverId,
-                        ExchangeStage.DROPPED,
-                        dropPos.toImmutable(),
-                        worldTime,
-                        worldTime + Math.max(1L, ttlTicks)));
+    public void releaseAttackTurn(int attackerEntityId, int targetEntityId, long worldTime) {
+        releaseAttackTurn(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime);
     }
 
-    public synchronized void completeExchange(int giverId, int receiverId) {
-        ItemExchangeOffer existing = activeExchanges.get(giverId);
-        if (existing != null && existing.receiverEntityId == receiverId) {
-            activeExchanges.remove(giverId);
-        }
+    public void releaseAttackTurn(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime) {
+        synchronized (combatCoordinator) { combatCoordinator.releaseAttackTurn(attackerEntityId, targetEntityId, domain, worldTime); }
     }
+
+    public boolean isTurnHeldByOther(int attackerEntityId, int targetEntityId, long worldTime) {
+        return isTurnHeldByOther(attackerEntityId, targetEntityId, CombatDomain.GROUND, worldTime);
+    }
+
+    public boolean isTurnHeldByOther(int attackerEntityId, int targetEntityId, CombatDomain domain, long worldTime) {
+        synchronized (combatCoordinator) { return combatCoordinator.isTurnHeldByOther(attackerEntityId, targetEntityId, domain, worldTime); }
+    }
+
+    public boolean tryBeginExchange(int giverId, int receiverId, BlockPos anchorPos, long worldTime, long ttlTicks) {
+        return exchanges.tryBeginExchange(giverId, receiverId, anchorPos, worldTime, ttlTicks);
+    }
+
+    public void refreshExchange(int giverId, int receiverId, BlockPos anchorPos, long worldTime, long ttlTicks) {
+        exchanges.refreshExchange(giverId, receiverId, anchorPos, worldTime, ttlTicks);
+    }
+
+    public void markExchangeDropped(int giverId, int receiverId, BlockPos dropPos, long worldTime, long ttlTicks) {
+        exchanges.markExchangeDropped(giverId, receiverId, dropPos, worldTime, ttlTicks);
+    }
+
+    public void completeExchange(int giverId, int receiverId) { exchanges.completeExchange(giverId, receiverId); }
 
     @Nullable
-    public synchronized ItemExchangeOffer findExchangeForBot(int entityId, long worldTime) {
-        for (ObjectIterator<Int2ObjectMap.Entry<ItemExchangeOffer>> it = activeExchanges.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ItemExchangeOffer offer = it.next().getValue();
-            if (offer.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (offer.giverEntityId == entityId || offer.receiverEntityId == entityId) {
-                return offer;
-            }
-        }
-        return null;
+    public ItemExchangeOffer findExchangeForBot(int entityId, long worldTime) {
+        return exchanges.findExchangeForBot(entityId, worldTime);
     }
 
-    public synchronized void reportHazardZone(
-            int hazardEntityId,
-            double posX,
-            double posZ,
-            double dirX,
-            double dirZ,
-            double radius,
-            long worldTime,
-            long ttlTicks) {
-        reportHazardZone(hazardEntityId, posX, Double.NaN, posZ, dirX, dirZ, radius, worldTime, ttlTicks);
+    public void reportHazardZone(int hazardEntityId, double posX, double posZ, double dirX, double dirZ, double radius, long worldTime, long ttlTicks) {
+        alerts.reportHazardZone(hazardEntityId, posX, Double.NaN, posZ, dirX, dirZ, radius, worldTime, ttlTicks);
     }
 
-    public synchronized void reportHazardZone(
-            int hazardEntityId,
-            double posX,
-            double posY,
-            double posZ,
-            double dirX,
-            double dirZ,
-            double radius,
-            long worldTime,
-            long ttlTicks) {
-        activeHazardZones.put(
-                hazardEntityId,
-                new HazardZoneAlert(hazardEntityId, posX, posY, posZ, dirX, dirZ, radius, worldTime + Math.max(1L, ttlTicks)));
+    public void reportHazardZone(int hazardEntityId, double posX, double posY, double posZ, double dirX, double dirZ, double radius, long worldTime, long ttlTicks) {
+        alerts.reportHazardZone(hazardEntityId, posX, posY, posZ, dirX, dirZ, radius, worldTime, ttlTicks);
     }
 
-    public synchronized List<HazardZoneAlert> getActiveHazardZones(long worldTime) {
-        if (activeHazardZones.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<HazardZoneAlert> out = new ArrayList<>(activeHazardZones.size());
-        for (ObjectIterator<Int2ObjectMap.Entry<HazardZoneAlert>> it = activeHazardZones.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            HazardZoneAlert alert = it.next().getValue();
-            if (alert.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            out.add(alert);
-        }
-        return out;
+    public List<HazardZoneAlert> getActiveHazardZones(long worldTime) { return alerts.getActiveHazardZones(worldTime); }
+
+    public boolean tryClaimTarget(int botId, int targetId, boolean isRanged, double distSq, int maxMeleeSlots, long worldTime, long ttlTicks) {
+        return tryClaimTarget(botId, targetId, isRanged, CombatDomain.GROUND, distSq, maxMeleeSlots, worldTime, ttlTicks);
     }
 
-    public synchronized boolean tryClaimTarget(
-            int botId,
-            int targetId,
-            boolean isRanged,
-            double distSq,
-            int maxMeleeSlots,
-            long worldTime,
-            long ttlTicks) {
-        return combatCoordinator.tryClaimTarget(
-                botId, targetId, isRanged, CombatDomain.GROUND, distSq, maxMeleeSlots, worldTime, ttlTicks);
-    }
-
-    public synchronized boolean tryClaimTarget(
-            int botId,
-            int targetId,
-            boolean isRanged,
-            CombatDomain domain,
-            double distSq,
-            int maxMeleeSlots,
-            long worldTime,
-            long ttlTicks) {
-        return combatCoordinator.tryClaimTarget(
-                botId, targetId, isRanged, domain, distSq, maxMeleeSlots, worldTime, ttlTicks);
-    }
-
-    public synchronized int getAssignedMeleeCount(int targetId, int excludeBotId, double candidateDistSq, long worldTime) {
-        return combatCoordinator.getAssignedMeleeCount(targetId, excludeBotId, CombatDomain.GROUND, candidateDistSq, worldTime);
-    }
-
-    public synchronized int getAssignedMeleeCount(
-            int targetId,
-            int excludeBotId,
-            CombatDomain domain,
-            double candidateDistSq,
-            long worldTime) {
-        return combatCoordinator.getAssignedMeleeCount(targetId, excludeBotId, domain, candidateDistSq, worldTime);
-    }
-
-    public synchronized boolean hasAerialCoverage(int targetId, int excludeBotId, long worldTime) {
-        return combatCoordinator.hasAerialCoverage(targetId, excludeBotId, worldTime);
-    }
-
-    public synchronized void releaseTarget(int botId, int targetId) {
-        combatCoordinator.releaseTarget(botId, targetId);
-    }
-
-    public synchronized boolean tryClaimVengeanceSlam(
-            int botId,
-            int targetId,
-            boolean allowMultiSlam,
-            long worldTime,
-            long ttlTicks) {
-        if (allowMultiSlam) {
-            return true;
-        }
-        long expiresAt = worldTime + Math.max(1L, ttlTicks);
-        VengeanceClaim existing = vengeanceSlamClaims.get(targetId);
-        if (existing == null || existing.expiresAtTick <= worldTime || existing.botEntityId == botId) {
-            vengeanceSlamClaims.put(targetId, new VengeanceClaim(botId, expiresAt));
-            return true;
-        }
-        return existing.botEntityId == botId;
-    }
-
-    public synchronized boolean isVengeanceSlamClaimedByOther(int botId, int targetId, long worldTime) {
-        VengeanceClaim existing = vengeanceSlamClaims.get(targetId);
-        if (existing == null) {
-            return false;
-        }
-        if (existing.expiresAtTick <= worldTime) {
-            vengeanceSlamClaims.remove(targetId);
-            return false;
-        }
-        return existing.botEntityId != botId;
-    }
-
-    public synchronized void releaseVengeanceSlam(int botId, int targetId) {
-        VengeanceClaim existing = vengeanceSlamClaims.get(targetId);
-        if (existing != null && existing.botEntityId == botId) {
-            vengeanceSlamClaims.remove(targetId);
+    public boolean tryClaimTarget(int botId, int targetId, boolean isRanged, CombatDomain domain, double distSq, int maxMeleeSlots, long worldTime, long ttlTicks) {
+        synchronized (combatCoordinator) {
+            return combatCoordinator.tryClaimTarget(botId, targetId, isRanged, domain, distSq, maxMeleeSlots, worldTime, ttlTicks);
         }
     }
 
-    public synchronized void reportPriorityTarget(
-            int reporterBotId,
-            int targetId,
-            double weightMultiplier,
-            long worldTime,
-            long ttlTicks) {
-        double clampedWeight = Math.max(0.10D, Math.min(1.0D, weightMultiplier));
-        long expiresAt = worldTime + Math.max(1L, ttlTicks);
-        PriorityAlert existing = priorityTargets.get(targetId);
-        if (existing == null || existing.expiresAtTick <= worldTime || clampedWeight <= existing.weightMultiplier) {
-            priorityTargets.put(targetId, new PriorityAlert(reporterBotId, clampedWeight, expiresAt));
-        }
+    public int getAssignedMeleeCount(int targetId, int excludeBotId, double candidateDistSq, long worldTime) {
+        return getAssignedMeleeCount(targetId, excludeBotId, CombatDomain.GROUND, candidateDistSq, worldTime);
     }
 
-    public synchronized double getPriorityMultiplier(int targetId, long worldTime) {
-        PriorityAlert existing = priorityTargets.get(targetId);
-        if (existing == null) {
-            return 1.0D;
-        }
-        if (existing.expiresAtTick <= worldTime) {
-            priorityTargets.remove(targetId);
-            return 1.0D;
-        }
-        return existing.weightMultiplier;
+    public int getAssignedMeleeCount(int targetId, int excludeBotId, CombatDomain domain, double candidateDistSq, long worldTime) {
+        synchronized (combatCoordinator) { return combatCoordinator.getAssignedMeleeCount(targetId, excludeBotId, domain, candidateDistSq, worldTime); }
     }
 
-    public synchronized double getAssignedFlankAngleRad(int botId, int targetId, long worldTime) {
-        return combatCoordinator.getAssignedFlankAngleRad(botId, targetId, CombatDomain.GROUND, worldTime);
+    public boolean hasAerialCoverage(int targetId, int excludeBotId, long worldTime) {
+        synchronized (combatCoordinator) { return combatCoordinator.hasAerialCoverage(targetId, excludeBotId, worldTime); }
     }
 
-    public synchronized double getAssignedFlankAngleRad(int botId, int targetId, CombatDomain domain, long worldTime) {
-        return combatCoordinator.getAssignedFlankAngleRad(botId, targetId, domain, worldTime);
+    public void releaseTarget(int botId, int targetId) {
+        synchronized (combatCoordinator) { combatCoordinator.releaseTarget(botId, targetId); }
     }
 
-    public synchronized double getAssignedRangedAngleRad(int botId, int targetId, long worldTime) {
-        return combatCoordinator.getAssignedRangedAngleRad(botId, targetId, worldTime);
+    public boolean tryClaimVengeanceSlam(int botId, int targetId, boolean allowMultiSlam, long worldTime, long ttlTicks) {
+        return alerts.tryClaimVengeanceSlam(botId, targetId, allowMultiSlam, worldTime, ttlTicks);
     }
 
-    public synchronized boolean getAssignedMeleeRankAndTotal(
-            int botId,
-            int targetId,
-            long worldTime,
-            int[] outRankAndTotal) {
-        return combatCoordinator.getAssignedMeleeRankAndTotal(botId, targetId, CombatDomain.GROUND, worldTime, outRankAndTotal);
+    public boolean isVengeanceSlamClaimedByOther(int botId, int targetId, long worldTime) {
+        return alerts.isVengeanceSlamClaimedByOther(botId, targetId, worldTime);
     }
 
-    public synchronized boolean getAssignedMeleeRankAndTotal(
-            int botId,
-            int targetId,
-            CombatDomain domain,
-            long worldTime,
-            int[] outRankAndTotal) {
-        return combatCoordinator.getAssignedMeleeRankAndTotal(botId, targetId, domain, worldTime, outRankAndTotal);
+    public void releaseVengeanceSlam(int botId, int targetId) { alerts.releaseVengeanceSlam(botId, targetId); }
+
+    public void reportPriorityTarget(int reporterBotId, int targetId, double weightMultiplier, long worldTime, long ttlTicks) {
+        alerts.reportPriorityTarget(reporterBotId, targetId, weightMultiplier, worldTime, ttlTicks);
     }
 
-    @SuppressWarnings("unchecked")
-    public synchronized <T> T getOrComputeThreatProfile(int targetId, long worldTime, long ttlTicks, Supplier<T> computer) {
-        CachedThreatEntry existing = threatProfileCache.get(targetId);
-        if (existing != null && existing.expiresAtTick > worldTime) {
-            return (T) existing.profile;
-        }
-        T computed = computer.get();
-        threatProfileCache.put(targetId, new CachedThreatEntry(computed, worldTime + Math.max(1L, ttlTicks)));
-        return computed;
+    public double getPriorityMultiplier(int targetId, long worldTime) { return alerts.getPriorityMultiplier(targetId, worldTime); }
+
+    public double getAssignedFlankAngleRad(int botId, int targetId, long worldTime) {
+        return getAssignedFlankAngleRad(botId, targetId, CombatDomain.GROUND, worldTime);
     }
 
-    @Nullable
-    public synchronized ReviveAlert findNearestActiveReviveAlert(int selfEntityId, BlockPos pos, double maxDistSq, long worldTime) {
-        ReviveAlert nearest = null;
-        double bestDistSq = maxDistSq;
-        for (ObjectIterator<Int2ObjectMap.Entry<ReviveAlert>> it = activeRevives.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            ReviveAlert alert = it.next().getValue();
-            if (alert.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (alert.reviverEntityId == selfEntityId) {
-                continue;
-            }
-            double dSq = alert.pos.distanceSq(pos);
-            if (dSq <= bestDistSq) {
-                bestDistSq = dSq;
-                nearest = alert;
-            }
-        }
-        return nearest;
+    public double getAssignedFlankAngleRad(int botId, int targetId, CombatDomain domain, long worldTime) {
+        synchronized (combatCoordinator) { return combatCoordinator.getAssignedFlankAngleRad(botId, targetId, domain, worldTime); }
+    }
+
+    public double getAssignedRangedAngleRad(int botId, int targetId, long worldTime) {
+        synchronized (combatCoordinator) { return combatCoordinator.getAssignedRangedAngleRad(botId, targetId, worldTime); }
+    }
+
+    public boolean getAssignedMeleeRankAndTotal(int botId, int targetId, long worldTime, int[] outRankAndTotal) {
+        return getAssignedMeleeRankAndTotal(botId, targetId, CombatDomain.GROUND, worldTime, outRankAndTotal);
+    }
+
+    public boolean getAssignedMeleeRankAndTotal(int botId, int targetId, CombatDomain domain, long worldTime, int[] outRankAndTotal) {
+        synchronized (combatCoordinator) { return combatCoordinator.getAssignedMeleeRankAndTotal(botId, targetId, domain, worldTime, outRankAndTotal); }
+    }
+
+    public <T> T getOrComputeThreatProfile(int targetId, long worldTime, long ttlTicks, Supplier<T> computer) {
+        return alerts.getOrComputeThreatProfile(targetId, worldTime, ttlTicks, computer);
     }
 
     public static int[] computeSquadWorkerIndex(int selfEntityId, List<Integer> activePeerIds) {
@@ -611,112 +245,54 @@ public class SquadBlackboard {
             }
         }
         Collections.sort(sorted);
-        int idx = sorted.indexOf(selfEntityId);
-        return new int[] {Math.max(0, idx), sorted.size()};
+        return new int[] {Math.max(0, sorted.indexOf(selfEntityId)), sorted.size()};
     }
 
-    public record HazardZoneAlert(
-            int hazardEntityId,
-            double posX,
-            double posY,
-            double posZ,
-            double dirX,
-            double dirZ,
-            double radius,
-            long expiresAtTick) {
-        public HazardZoneAlert(
-                int hazardEntityId,
-                double posX,
-                double posZ,
-                double dirX,
-                double dirZ,
-                double radius,
-                long expiresAtTick) {
+    public void claimBuildSpace(int builderId, BlockPos pos, long worldTime, long ttlTicks) {
+        buildClaims.claim(builderId, pos, worldTime, ttlTicks);
+    }
+
+    public boolean tryClaimBuildSpace(int builderId, BlockPos pos, double radiusSq, long worldTime, long ttlTicks) {
+        return buildClaims.tryClaim(builderId, pos, radiusSq, worldTime, ttlTicks);
+    }
+
+    public void releaseBuildSpace(int builderId) { buildClaims.release(builderId); }
+
+    public boolean isPositionClaimedByOther(int botId, BlockPos pos, double radiusSq, long worldTime) {
+        return buildClaims.isPositionClaimedByOther(botId, pos, radiusSq, worldTime);
+    }
+
+    public boolean isBuilderClaiming(int builderId, long worldTime) { return buildClaims.isBuilderClaiming(builderId, worldTime); }
+
+    public boolean computeYieldVector(int botId, double botX, double botY, double botZ, double radiusSq, long worldTime, double[] outVec) {
+        return buildClaims.computeYieldVector(botId, botX, botY, botZ, radiusSq, worldTime, outVec);
+    }
+
+    public RouteProtectionRegistry getRouteProtection() { return routeProtection; }
+
+    public BuilderElection getBuilderElection() { return builderElection; }
+
+    public boolean isRouteCriticalForOther(int actingBotId, BlockPos pos, int padding, long worldTime) {
+        return routeProtection.isProtectedForOther(actingBotId, pos, padding, worldTime);
+    }
+
+    public record BlockReservation(int ownerEntityId, long expiresAtTick, double claimerDistSq, boolean activelyBreaking) {}
+
+    public record BuildSpaceClaim(int builderEntityId, BlockPos pos, long claimedAtTick, long expiresAtTick) {}
+
+    public record HazardZoneAlert(int hazardEntityId, double posX, double posY, double posZ, double dirX, double dirZ, double radius, long expiresAtTick) {
+        public HazardZoneAlert(int hazardEntityId, double posX, double posZ, double dirX, double dirZ, double radius, long expiresAtTick) {
             this(hazardEntityId, posX, Double.NaN, posZ, dirX, dirZ, radius, expiresAtTick);
         }
     }
 
-    public enum ExchangeStage {
-        APPROACHING,
-        DROPPED
-    }
+    public enum ExchangeStage { APPROACHING, DROPPED }
 
-    public record ItemExchangeOffer(
-            int giverEntityId,
-            int receiverEntityId,
-            ExchangeStage stage,
-            BlockPos dropPos,
-            long droppedAtTick,
-            long expiresAtTick) {}
-
-    public synchronized void claimBuildSpace(int builderId, BlockPos pos, long worldTime, long ttlTicks) {
-        if (pos == null) {
-            return;
-        }
-        activeBuildClaims.put(builderId, new BuildSpaceClaim(builderId, pos.toImmutable(), worldTime + Math.max(1L, ttlTicks)));
-    }
-
-    public synchronized boolean isBuilderClaiming(int builderId, long worldTime) {
-        BuildSpaceClaim claim = activeBuildClaims.get(builderId);
-        return claim != null && claim.expiresAtTick > worldTime;
-    }
-
-    public synchronized boolean computeYieldVector(
-            int botId,
-            double botX,
-            double botY,
-            double botZ,
-            double radiusSq,
-            long worldTime,
-            double[] outVec) {
-        outVec[0] = 0.0D;
-        outVec[1] = 0.0D;
-        boolean yielded = false;
-        for (ObjectIterator<Int2ObjectMap.Entry<BuildSpaceClaim>> it = activeBuildClaims.int2ObjectEntrySet().fastIterator(); it.hasNext();) {
-            BuildSpaceClaim claim = it.next().getValue();
-            if (claim.expiresAtTick <= worldTime) {
-                it.remove();
-                continue;
-            }
-            if (claim.builderEntityId == botId) {
-                continue;
-            }
-            if (Math.abs(botY - claim.pos.getY()) > 2.5D) {
-                continue;
-            }
-            double dx = botX - (claim.pos.getX() + 0.5D);
-            double dz = botZ - (claim.pos.getZ() + 0.5D);
-            double distSq = dx * dx + dz * dz;
-            if (distSq <= radiusSq) {
-                if (distSq < 1e-4D) {
-                    outVec[0] += ((botId & 1) == 0 ? 1.0D : -1.0D);
-                } else {
-                    double dist = Math.sqrt(distSq);
-                    outVec[0] += dx / dist;
-                    outVec[1] += dz / dist;
-                }
-                yielded = true;
-            }
-        }
-        return yielded;
-    }
-
-    public record BlockReservation(int ownerEntityId, long expiresAtTick) {}
-
-    public record BuildSpaceClaim(int builderEntityId, BlockPos pos, long expiresAtTick) {}
-
-    private record DownedAlert(BlockPos pos, long reportedTick) {}
+    public record ItemExchangeOffer(int giverEntityId, int receiverEntityId, ExchangeStage stage, BlockPos dropPos, long droppedAtTick, long expiresAtTick) {}
 
     public record ReviveAlert(int reviverEntityId, int downedEntityId, BlockPos pos, double distSq, long expiresAtTick) {
         public ReviveAlert(int reviverEntityId, int downedEntityId, BlockPos pos, long expiresAtTick) {
             this(reviverEntityId, downedEntityId, pos, 0.0D, expiresAtTick);
         }
     }
-
-    private record VengeanceClaim(int botEntityId, long expiresAtTick) {}
-
-    private record PriorityAlert(int reporterEntityId, double weightMultiplier, long expiresAtTick) {}
-
-    private record CachedThreatEntry(Object profile, long expiresAtTick) {}
 }
-
