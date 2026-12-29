@@ -59,21 +59,42 @@ public final class MotorController {
         bot.setAIMoveSpeed((float) (baseSpeed * speedMultiplier));
         float adjFwd = forward;
         float adjStrafe = strafe;
+        float yawRad = bot.rotationYaw * 0.017453292F;
+        double fwdX = -Math.sin(yawRad);
+        double fwdZ = Math.cos(yawRad);
+        double rightX = Math.cos(yawRad);
+        double rightZ = Math.sin(yawRad);
         if (ctx != null && com.x4yi.automata.ai.ExplosiveHazardDetector.computeStaticHazardClearance(
                 ctx, bot.posX, bot.posY, bot.posZ, hazardPushScratch)) {
             double mag = Math.hypot(hazardPushScratch[0], hazardPushScratch[1]);
             if (mag > 1.0E-4D) {
                 double px = hazardPushScratch[0] / mag;
                 double pz = hazardPushScratch[1] / mag;
-                float yawRad = bot.rotationYaw * 0.017453292F;
-                double fwdX = -Math.sin(yawRad);
-                double fwdZ = Math.cos(yawRad);
-                double rightX = Math.cos(yawRad);
-                double rightZ = Math.sin(yawRad);
                 float pushFwd = (float) (px * fwdX + pz * fwdZ);
                 float pushStrafe = (float) (px * rightX + pz * rightZ);
                 adjFwd = MathHelper.clamp(adjFwd * 0.55F + pushFwd * 0.85F, -1.0F, 1.0F);
                 adjStrafe = MathHelper.clamp(adjStrafe * 0.55F + pushStrafe * 0.85F, -1.0F, 1.0F);
+            }
+        }
+        double worldMoveX = fwdX * adjFwd + rightX * adjStrafe;
+        double worldMoveZ = fwdZ * adjFwd + rightZ * adjStrafe;
+        if (Math.hypot(worldMoveX, worldMoveZ) > 0.05D
+                && !GroundEdgeGuard.isDirectionSafe(bot, worldMoveX, worldMoveZ, bot.isSprinting())) {
+            bot.setSprinting(false);
+            if (GroundEdgeGuard.clampToSafeEdge(bot, worldMoveX, worldMoveZ, false, hazardPushScratch)) {
+                double safeMag = Math.hypot(hazardPushScratch[0], hazardPushScratch[1]);
+                if (safeMag > 1.0E-4D) {
+                    double sx = hazardPushScratch[0] / safeMag;
+                    double sz = hazardPushScratch[1] / safeMag;
+                    float origMag = Math.min(1.0F, (float) Math.hypot(adjFwd, adjStrafe));
+                    adjFwd = (float) (sx * fwdX + sz * fwdZ) * origMag;
+                    adjStrafe = (float) (sx * rightX + sz * rightZ) * origMag;
+                }
+            } else {
+                adjFwd = 0.0F;
+                adjStrafe = 0.0F;
+                bot.motionX *= 0.25D;
+                bot.motionZ *= 0.25D;
             }
         }
         smoothForward = blendMoveInput(smoothForward, adjFwd, COMBAT_INPUT_MAX_STEP);
@@ -91,6 +112,15 @@ public final class MotorController {
             double steerX,
             double steerZ,
             @javax.annotation.Nullable com.x4yi.automata.ai.AutomatonAIContext ctx) {
+        applyDirectionalMovement(bot, steerX, steerZ, ctx, true);
+    }
+
+    public void applyDirectionalMovement(
+            EntityAutomaton bot,
+            double steerX,
+            double steerZ,
+            @javax.annotation.Nullable com.x4yi.automata.ai.AutomatonAIContext ctx,
+            boolean guardEdges) {
         double mdx = steerX - bot.posX;
         double mdz = steerZ - bot.posZ;
         if (mdx * mdx + mdz * mdz < 0.0025D) {
@@ -100,12 +130,35 @@ public final class MotorController {
             bot.setMoveStrafing(0.0F);
             return;
         }
+        boolean hazardOverride = false;
         if (ctx != null && com.x4yi.automata.ai.ExplosiveHazardDetector.computeStaticHazardClearance(
                 ctx, bot.posX, bot.posY, bot.posZ, hazardPushScratch)) {
             double mag = Math.hypot(hazardPushScratch[0], hazardPushScratch[1]);
             if (mag > 1.0E-4D) {
-                mdx += (hazardPushScratch[0] / mag) * 1.35D;
-                mdz += (hazardPushScratch[1] / mag) * 1.35D;
+                double mLen = Math.hypot(mdx, mdz);
+                double normMdx = mLen > 1.0E-4D ? mdx / mLen : 0.0D;
+                double normMdz = mLen > 1.0E-4D ? mdz / mLen : 0.0D;
+                mdx = normMdx * 0.45D + (hazardPushScratch[0] / mag) * 1.65D;
+                mdz = normMdz * 0.45D + (hazardPushScratch[1] / mag) * 1.65D;
+                hazardOverride = true;
+            }
+        }
+        boolean edgeSafe = hazardOverride
+                ? GroundEdgeGuard.isDirectionSafe(bot, mdx, mdz, bot.isSprinting())
+                : GroundEdgeGuard.isDirectionSafeToTarget(bot, steerX, steerZ, bot.isSprinting());
+        if (guardEdges && !edgeSafe) {
+            bot.setSprinting(false);
+            if (GroundEdgeGuard.clampToSafeEdge(bot, mdx, mdz, false, hazardPushScratch)) {
+                mdx = hazardPushScratch[0];
+                mdz = hazardPushScratch[1];
+            } else {
+                smoothForward = 0.0F;
+                smoothStrafe = 0.0F;
+                bot.setMoveForward(0.0F);
+                bot.setMoveStrafing(0.0F);
+                bot.motionX *= 0.25D;
+                bot.motionZ *= 0.25D;
+                return;
             }
         }
         double baseSpeed = bot.getEntityAttribute(SharedMonsterAttributes.MOVEMENT_SPEED).getAttributeValue();
@@ -117,10 +170,10 @@ public final class MotorController {
         float relRad = MathHelper.wrapDegrees(targetYaw - bot.rotationYaw) * (float) (Math.PI / 180.0D);
         float targetFwd = MathHelper.cos(relRad);
         float targetStrafe = -MathHelper.sin(relRad);
-        smoothForward = targetFwd;
-        smoothStrafe = targetStrafe;
-        bot.setMoveForward(targetFwd);
-        bot.setMoveStrafing(targetStrafe);
+        smoothForward = blendMoveInput(smoothForward, targetFwd, PATH_INPUT_MAX_STEP);
+        smoothStrafe = blendMoveInput(smoothStrafe, targetStrafe, PATH_INPUT_MAX_STEP);
+        bot.setMoveForward(smoothForward);
+        bot.setMoveStrafing(smoothStrafe);
     }
 
     public void applyDirectionalMovement(EntityAutomaton bot, double steerX, double steerZ) {
@@ -205,9 +258,16 @@ public final class MotorController {
             if (!world.isBlockLoaded(floor)) {
                 return false;
             }
-            Material floorMat = world.getBlockState(floor).getMaterial();
-            Material feetMat = world.getBlockState(feet).getMaterial();
-            if (!floorMat.isSolid() || floorMat == Material.LAVA || feetMat == Material.LAVA || feetMat == Material.WATER) {
+            net.minecraft.block.state.IBlockState floorState = world.getBlockState(floor);
+            net.minecraft.block.state.IBlockState feetState = world.getBlockState(feet);
+            Material floorMat = floorState.getMaterial();
+            Material feetMat = feetState.getMaterial();
+            if (!floorMat.isSolid()
+                    || floorMat == Material.LAVA
+                    || feetMat == Material.LAVA
+                    || feetMat == Material.WATER
+                    || HazardBlockClassifier.isDamagingContactBlock(world, floor, floorState)
+                    || HazardBlockClassifier.isDamagingContactBlock(world, feet, feetState)) {
                 return false;
             }
         }
@@ -219,6 +279,7 @@ public final class MotorController {
                 MathHelper.floor(bot.posX),
                 MathHelper.floor(bot.posY - 0.1D),
                 MathHelper.floor(bot.posZ));
-        return bot.world.getBlockState(below).getBlock() == Blocks.FARMLAND;
+        return com.x4yi.automata.compat.ModdedCapabilityHelper.isCultivatedFarmland(
+                bot.world, below, bot.world.getBlockState(below));
     }
 }

@@ -63,22 +63,40 @@ public final class TerrainBreaker {
             return false;
         }
         IBlockState state = world.getBlockState(pos);
-        if (world.isAirBlock(pos) || state.getCollisionBoundingBox(world, pos) == null) {
+        if (world.isAirBlock(pos)
+                || state.getCollisionBoundingBox(world, pos) == null
+                || com.x4yi.automata.ai.jobs.JobBlockSupport.isTorchBlock(world, pos, state)) {
             return true;
         }
         if (tryOpenDoorOrGate(world, bot, controller, pos, state)) {
             return true;
         }
-        if (state.getBlockHardness(world, pos) < 0.0F || AutomataConfig.isBlockBlacklisted(state.getBlock())) {
-            controller.clearPath();
+        if (state.getBlockHardness(world, pos) < 0.0F
+                || AutomataConfig.isBlockBlacklisted(state.getBlock())
+                || !com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(world, bot, pos)) {
+            controller.abortPathAtBlockedPos(pos);
             return false;
         }
         if (hasUnsafeBreakNeighbor(world, pos)) {
-            controller.clearPath();
+            controller.abortPathAtBlockedPos(pos);
+            return false;
+        }
+        if (isRouteCriticalProtected(bot, pos, world.getTotalWorldTime())) {
+            controller.abortPathAtBlockedPos(pos);
             return false;
         }
         if (!HumanMovementController.isWithinTerrainReach(bot.posX, bot.posY, bot.posZ, pos.getX(), pos.getY(), pos.getZ())) {
             return true;
+        }
+        BlockPos sightBlocker = com.x4yi.automata.ai.jobs.JobBlockSupport.findBlockingBlockOnSight(bot, world, pos);
+        if (sightBlocker != null
+                && !sightBlocker.equals(pos)
+                && world.isBlockLoaded(sightBlocker)
+                && world.getBlockState(sightBlocker).getBlockHardness(world, sightBlocker) >= 0.0F
+                && !AutomataConfig.isBlockBlacklisted(world.getBlockState(sightBlocker).getBlock())
+                && com.x4yi.automata.compat.ClaimProtectionCompat.canModifyBlock(world, bot, sightBlocker)
+                && !hasUnsafeBreakNeighbor(world, sightBlocker)) {
+            pos = sightBlocker;
         }
         bot.motionX *= 0.4D;
         bot.motionZ *= 0.4D;
@@ -99,7 +117,9 @@ public final class TerrainBreaker {
                 continue;
             }
             IBlockState neighborState = world.getBlockState(neighbor);
-            if (CellClassifier.isHazard(neighborState)) {
+            if (CellClassifier.isHazard(neighborState)
+                    || HazardBlockClassifier.isCustomFireBlock(world, neighbor, neighborState)
+                    || HazardBlockClassifier.isDangerousFluid(neighborState)) {
                 return true;
             }
             if (facing == EnumFacing.UP && neighborState.getBlock() instanceof BlockFalling) {
@@ -107,6 +127,17 @@ public final class TerrainBreaker {
             }
         }
         return false;
+    }
+
+    public static boolean isRouteCriticalProtected(EntityAutomaton bot, BlockPos pos, long worldTime) {
+        if (bot == null || pos == null || bot.getBrain() == null || bot.getBrain().getContext() == null) {
+            return false;
+        }
+        com.x4yi.automata.coordination.SquadBlackboard board = bot.getBrain().getContext().getBlackboard();
+        if (board == null) {
+            return false;
+        }
+        return board.isRouteCriticalForOther(bot.getEntityId(), pos, AutomataConfig.routeCriticalPadding, worldTime);
     }
 
     public static boolean tryOpenDoorOrGate(
@@ -118,8 +149,12 @@ public final class TerrainBreaker {
         if (!CellClassifier.isDoorOrGate(state) || state.getMaterial() == net.minecraft.block.material.Material.IRON) {
             return false;
         }
-        PropertyBool openProp = state.getBlock() instanceof BlockDoor ? BlockDoor.OPEN : BlockFenceGate.OPEN;
-        if (Boolean.TRUE.equals(state.getValue(openProp))) {
+        IBlockState actual = state.getBlock() instanceof BlockDoor ? state.getActualState(world, pos) : state;
+        PropertyBool openProp = actual.getBlock() instanceof BlockDoor ? BlockDoor.OPEN : BlockFenceGate.OPEN;
+        if (!actual.getPropertyKeys().contains(openProp)) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(actual.getValue(openProp))) {
             return true;
         }
         if (!HumanMovementController.isWithinTerrainReach(bot.posX, bot.posY, bot.posZ, pos.getX(), pos.getY(), pos.getZ())) {

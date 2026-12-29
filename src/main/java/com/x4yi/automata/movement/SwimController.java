@@ -2,9 +2,6 @@ package com.x4yi.automata.movement;
 
 import javax.annotation.Nullable;
 
-import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockLilyPad;
 import net.minecraft.block.BlockSlab;
@@ -18,18 +15,11 @@ import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 
 import com.x4yi.automata.compat.AquaAcrobaticsCompat;
-import com.x4yi.automata.config.AutomataConfig;
 import com.x4yi.automata.entity.EntityAutomaton;
-import com.x4yi.automata.navigation.PackedPos;
 
 public final class SwimController {
 
-    private static final int AIR_BFS_MAX_VISITED = 512;
-    private static final long AIR_ESCAPE_CACHE_TICKS = 15L;
     private static final int WATER_SCAFFOLD_STUCK_TICKS = 10;
-    private static final int[][] BFS_DIRS = {
-        {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}
-    };
 
     private SwimController() {}
 
@@ -188,85 +178,14 @@ public final class SwimController {
 
     @Nullable
     public static BlockPos findNearestAirOrBubbleSpot(EntityAutomaton bot, int radiusXZ, int radiusY) {
-        if (bot == null || bot.world == null) {
-            return null;
-        }
-        long now = bot.world.getTotalWorldTime();
-        BlockPos cached = bot.getCachedAirEscapeSpot(now, AIR_ESCAPE_CACHE_TICKS);
-        if (cached != null) {
-            return cached;
-        }
-        BlockPos found = findReachableAirOrBubbleBfs(bot.world, bot.getPosition(), radiusXZ, radiusY);
-        bot.cacheAirEscapeSpot(found, now);
-        return found;
-    }
-
-    @Nullable
-    private static BlockPos findReachableAirOrBubbleBfs(World world, BlockPos origin, int radiusXZ, int radiusY) {
-        int ox = origin.getX();
-        int oy = origin.getY();
-        int oz = origin.getZ();
-        LongArrayFIFOQueue queue = new LongArrayFIFOQueue(128);
-        LongOpenHashSet visited = new LongOpenHashSet(256);
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-
-        long startKey = PackedPos.pack(ox, oy, oz);
-        queue.enqueue(startKey);
-        visited.add(startKey);
-        int expanded = 0;
-
-        while (!queue.isEmpty() && expanded < AIR_BFS_MAX_VISITED) {
-            long packed = queue.dequeueLong();
-            expanded++;
-            int cx = PackedPos.unpackX(packed);
-            int cy = PackedPos.unpackY(packed);
-            int cz = PackedPos.unpackZ(packed);
-
-            for (int[] dir : BFS_DIRS) {
-                int nx = cx + dir[0];
-                int ny = cy + dir[1];
-                int nz = cz + dir[2];
-                if (ny < 1 || ny > 254
-                        || Math.abs(nx - ox) > radiusXZ
-                        || Math.abs(nz - oz) > radiusXZ
-                        || ny < oy - 2
-                        || ny > oy + radiusY) {
-                    continue;
-                }
-                long nKey = PackedPos.pack(nx, ny, nz);
-                if (!visited.add(nKey)) {
-                    continue;
-                }
-                cursor.setPos(nx, ny, nz);
-                if (!world.isBlockLoaded(cursor)) {
-                    continue;
-                }
-                IBlockState state = world.getBlockState(cursor);
-                if (AquaAcrobaticsCompat.isUpwardBubbleColumn(state)) {
-                    return new BlockPos(nx, ny, nz);
-                }
-                if (state.getMaterial() == Material.AIR) {
-                    cursor.setPos(nx, Math.min(254, ny + 1), nz);
-                    if (!world.getBlockState(cursor).getMaterial().blocksMovement()) {
-                        return new BlockPos(nx, ny, nz);
-                    }
-                    continue;
-                }
-                if (AquaAcrobaticsCompat.isSwimmableWater(state) || !state.getMaterial().blocksMovement()) {
-                    if (state.getMaterial() != Material.LAVA && state.getMaterial() != Material.FIRE) {
-                        queue.enqueue(nKey);
-                    }
-                }
-            }
-        }
-        return null;
+        return AirEscapeFinder.findNearestAirOrBubbleSpot(bot, radiusXZ, radiusY);
     }
 
     public static void tickWaterNavigation(
             EntityAutomaton bot,
             HumanMovementController movement,
             MotorController motorController,
-            BlockPlacementService placementService,
+            com.x4yi.automata.movement.construction.ConstructionSession constructionSession,
             int stepX,
             int stepY,
             int stepZ,
@@ -290,14 +209,18 @@ public final class SwimController {
                 double destZ = airSpot != null ? airSpot.getZ() + 0.5D : steerZ;
                 double escapeY = AquaticMotionPolicy.computeSubmergedCruiseY(
                         airSpot != null ? airSpot.getY() : bot.posY, col.floorY(), col.surfaceY(), col.depth(), false);
-                CameraController.lookSmoothlyAt(bot, destX, escapeY + 0.25D, destZ, MovementPace.FAST);
+                if (!movement.isActionLookLocked()) {
+                    CameraController.lookSmoothlyAt(bot, destX, escapeY + 0.25D, destZ, MovementPace.FAST);
+                }
                 motorController.applyDirectionalMovement(bot, destX, destZ, aiCtx);
                 if (bot.posY > col.surfaceY() - 0.70D && bot.motionY > -0.04D) {
                     bot.motionY = Math.min(bot.motionY, -0.04D);
                 }
                 return;
             }
-            CameraController.lookSmoothlyAt(bot, steerX, col.surfaceY() + 0.4D, steerZ, MovementPace.FAST);
+            if (!movement.isActionLookLocked()) {
+                CameraController.lookSmoothlyAt(bot, steerX, col.surfaceY() + 0.4D, steerZ, MovementPace.FAST);
+            }
             motorController.applyDirectionalMovement(bot, steerX, steerZ, aiCtx);
             applyCalmSurfaceBreathing(bot, col);
             return;
@@ -306,7 +229,9 @@ public final class SwimController {
         boolean stepIsDry = isDryShoreStep(bot.world, stepX, stepY, stepZ);
 
         if (!bot.isSwimming() && col.depth() < AquaticMotionPolicy.MIN_SWIM_ENTER_DEPTH && bot.onGround) {
-            CameraController.lookSmoothlyAt(bot, steerX, targetY + bot.getEyeHeight(), steerZ, MovementPace.NORMAL);
+            if (!movement.isActionLookLocked()) {
+                CameraController.lookSmoothlyAt(bot, steerX, targetY + bot.getEyeHeight(), steerZ, MovementPace.NORMAL);
+            }
             motorController.applyDirectionalMovement(bot, steerX, steerZ, aiCtx);
             if (!miningActive && ((stepIsDry && targetY > bot.posY + 0.15D) || bot.collidedHorizontally)) {
                 bot.getJumpHelper().setJumping();
@@ -322,7 +247,9 @@ public final class SwimController {
         double cruiseY = AquaticMotionPolicy.computeSubmergedCruiseY(
                 targetY, col.floorY(), col.surfaceY(), col.depth(), exitingToDryShore);
         double lookY = exitingToDryShore ? (targetY + bot.getEyeHeight()) : (cruiseY + 0.25D);
-        CameraController.lookSmoothlyAt(bot, steerX, lookY, steerZ, MovementPace.FAST);
+        if (!movement.isActionLookLocked()) {
+            CameraController.lookSmoothlyAt(bot, steerX, lookY, steerZ, MovementPace.FAST);
+        }
         motorController.applyDirectionalMovement(bot, steerX, steerZ, aiCtx);
 
         boolean climbingOut = exitingToDryShore
@@ -349,11 +276,11 @@ public final class SwimController {
 
         if (stuckTicks >= WATER_SCAFFOLD_STUCK_TICKS
                 && bot.world instanceof WorldServer ws
-                && AutomataConfig.allowTerrainModificationInPathing
-                && bot.getTaskConfig().isAllowScaffolding()) {
+                && com.x4yi.automata.navigation.TerrainEditGate.isTerrainEditAllowed(
+                        bot, constructionSession.getIntent(), false, null, null)) {
             BlockPos waterEscape = new BlockPos(stepX, stepY - 1, stepZ);
             if (ws.isBlockLoaded(waterEscape) && !CellClassifier.isSolidSupport(ws, waterEscape)) {
-                placementService.tryPlaceBlockLegit(ws, bot, movement, waterEscape, false, false);
+                constructionSession.placeDirect(ws, bot, movement, waterEscape, null, null, false, false);
             }
         }
     }

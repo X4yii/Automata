@@ -5,6 +5,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 
+import com.x4yi.automata.config.AutomataConfig;
 import com.x4yi.automata.entity.EntityAutomaton;
 import com.x4yi.automata.navigation.PackedPos;
 import com.x4yi.automata.navigation.PathNodeAction;
@@ -12,13 +13,60 @@ import com.x4yi.automata.navigation.PathResult;
 
 public final class ParkourController {
 
+    public enum Phase {
+        IDLE,
+        ALIGN,
+        RUNUP,
+        JUMP,
+        FLIGHT,
+        LAND,
+        RECOVER
+    }
+
+    public enum TakeoffDecision {
+        RUNUP,
+        ALIGN_RECENTER,
+        READY_JUMP,
+        ABORT_INVALID
+    }
+
+    public enum RecoveryAction {
+        NONE,
+        REPLAN_FROM_FALL,
+        PENALIZE_AND_REPLAN
+    }
+
     private static final double PARKOUR_LANDING_REACH_SQ = 0.35D;
     private static final double EDGE_PROGRESS_THRESHOLD = 0.22D;
+    private static final int JUMP_LAUNCH_GRACE_TICKS = 12;
 
+    private final ParkourAttemptTracker attemptTracker = new ParkourAttemptTracker();
+    private Phase phase = Phase.IDLE;
     private int settleTicks;
+
+    public boolean isActive() {
+        return phase != Phase.IDLE || settleTicks > 0;
+    }
+    private int alignTicks;
+    private int jumpLaunchTicks;
+    private long activeTakeoffKey = Long.MIN_VALUE;
+    private long activeLandingKey = Long.MIN_VALUE;
 
     public void reset() {
         settleTicks = 0;
+        alignTicks = 0;
+        jumpLaunchTicks = 0;
+        phase = Phase.IDLE;
+        activeTakeoffKey = Long.MIN_VALUE;
+        activeLandingKey = Long.MIN_VALUE;
+    }
+
+    public Phase getPhase() {
+        return phase;
+    }
+
+    public ParkourAttemptTracker getAttemptTracker() {
+        return attemptTracker;
     }
 
     public boolean isSettling() {
@@ -43,12 +91,115 @@ public final class ParkourController {
     }
 
     public void onLanding(EntityAutomaton bot, PathResult path, int nextStepIndex) {
+        if (activeTakeoffKey != Long.MIN_VALUE && activeLandingKey != Long.MIN_VALUE) {
+            attemptTracker.recordSuccess(activeTakeoffKey, activeLandingKey);
+        }
+        phase = Phase.LAND;
+        alignTicks = 0;
+        activeTakeoffKey = Long.MIN_VALUE;
+        activeLandingKey = Long.MIN_VALUE;
         settleTicks = computeLandingSettleTicks(bot.world, path, nextStepIndex);
         if (settleTicks > 0) {
             bot.motionX *= 0.45D;
             bot.motionZ *= 0.45D;
             bot.setSprinting(false);
         }
+    }
+
+    public void markJumpStarted(long takeoffKey, long landingKey) {
+        this.activeTakeoffKey = takeoffKey;
+        this.activeLandingKey = landingKey;
+        this.phase = Phase.JUMP;
+        this.alignTicks = 0;
+        this.jumpLaunchTicks = 0;
+    }
+
+    public RecoveryAction tickFlightAndRecovery(
+            EntityAutomaton bot,
+            long takeoffKey,
+            long landingKey,
+            double horizDistSq,
+            double dy,
+            long nowTick) {
+        if (phase == Phase.JUMP) {
+            if (!bot.onGround) {
+                phase = Phase.FLIGHT;
+                jumpLaunchTicks = 0;
+                return RecoveryAction.NONE;
+            }
+            if (++jumpLaunchTicks <= JUMP_LAUNCH_GRACE_TICKS) {
+                return RecoveryAction.NONE;
+            }
+            phase = Phase.RECOVER;
+            jumpLaunchTicks = 0;
+            boolean exhausted = attemptTracker.recordFailure(takeoffKey, landingKey, nowTick);
+            activeTakeoffKey = Long.MIN_VALUE;
+            activeLandingKey = Long.MIN_VALUE;
+            return exhausted ? RecoveryAction.PENALIZE_AND_REPLAN : RecoveryAction.REPLAN_FROM_FALL;
+        }
+        if (phase == Phase.FLIGHT) {
+            int landY = PackedPos.unpackY(landingKey);
+            boolean fellBelow = bot.posY < landY - 1.25D && bot.motionY <= 0.0D;
+            boolean landedWrong = bot.onGround && !hasReachedLanding(bot, horizDistSq, dy);
+            if (fellBelow || landedWrong) {
+                phase = Phase.RECOVER;
+                bot.setSprinting(false);
+                bot.setMoveForward(0.0F);
+                bot.setMoveStrafing(0.0F);
+                boolean exhausted = attemptTracker.recordFailure(takeoffKey, landingKey, nowTick);
+                activeTakeoffKey = Long.MIN_VALUE;
+                activeLandingKey = Long.MIN_VALUE;
+                return exhausted ? RecoveryAction.PENALIZE_AND_REPLAN : RecoveryAction.REPLAN_FROM_FALL;
+            }
+        }
+        return RecoveryAction.NONE;
+    }
+
+    public TakeoffDecision evaluateTakeoff(
+            EntityAutomaton bot,
+            long takeoffKey,
+            long landingKey,
+            double dx,
+            double dy,
+            double dz,
+            float yawError,
+            long nowTick) {
+        if (attemptTracker.isOnCooldown(nowTick)) {
+            phase = Phase.RECOVER;
+            return TakeoffDecision.ALIGN_RECENTER;
+        }
+        double horizDist = Math.hypot(dx, dz);
+        int landX = PackedPos.unpackX(landingKey);
+        int landY = PackedPos.unpackY(landingKey);
+        int landZ = PackedPos.unpackZ(landingKey);
+        if (!JumpFeasibility.isLandingValid(bot.world, landX, landY, landZ)) {
+            return TakeoffDecision.ABORT_INVALID;
+        }
+        double fromX = PackedPos.unpackX(takeoffKey) + 0.5D;
+        double fromZ = PackedPos.unpackZ(takeoffKey) + 0.5D;
+        double toX = landX + 0.5D;
+        double toZ = landZ + 0.5D;
+        double lateralErr = JumpFeasibility.computeLateralError(bot.posX, bot.posZ, fromX, fromZ, toX, toZ);
+        boolean atEdge = isReadyForTakeoff(bot, dx, dz);
+        if (atEdge) {
+            if (yawError >= 35.0F || lateralErr > AutomataConfig.parkourLateralTolerance * 1.25D) {
+                phase = Phase.ALIGN;
+                if (++alignTicks > 18) {
+                    alignTicks = 0;
+                    attemptTracker.recordFailure(takeoffKey, landingKey, nowTick);
+                    return TakeoffDecision.ABORT_INVALID;
+                }
+                return TakeoffDecision.ALIGN_RECENTER;
+            }
+            if (!JumpFeasibility.isJumpFeasible(horizDist, (int) Math.round(dy), true)) {
+                return TakeoffDecision.ABORT_INVALID;
+            }
+            alignTicks = 0;
+            return TakeoffDecision.READY_JUMP;
+        }
+        phase = Phase.RUNUP;
+        alignTicks = 0;
+        return TakeoffDecision.RUNUP;
     }
 
     static int computeLandingSettleTicks(World world, PathResult path, int nextStepIndex) {
@@ -89,42 +240,11 @@ public final class ParkourController {
     }
 
     public boolean isReadyForTakeoff(EntityAutomaton bot, double dx, double dz) {
-        double len = Math.hypot(dx, dz);
-        if (len < 0.001D) {
-            return false;
-        }
-        double dirX = dx / len;
-        double dirZ = dz / len;
-        int supportY = MathHelper.floor(bot.posY + 0.1D) - 1;
-        BlockPos currentUnder = new BlockPos(MathHelper.floor(bot.posX), supportY, MathHelper.floor(bot.posZ));
-        if (!bot.world.getBlockState(currentUnder).getMaterial().isSolid()) {
-            return true;
-        }
-        if (!isNearForwardBlockEdge(bot.posX, bot.posZ, dx, dz)) {
-            return false;
-        }
-        BlockPos aheadEdge = new BlockPos(
-                MathHelper.floor(bot.posX + dirX * 0.55D),
-                supportY,
-                MathHelper.floor(bot.posZ + dirZ * 0.55D));
-        BlockPos furtherEdge = new BlockPos(
-                MathHelper.floor(bot.posX + dirX * 0.85D),
-                supportY,
-                MathHelper.floor(bot.posZ + dirZ * 0.85D));
-        return !bot.world.getBlockState(aheadEdge).getMaterial().isSolid()
-                || !bot.world.getBlockState(furtherEdge).getMaterial().isSolid();
+        return JumpFeasibility.isAtTakeoffEdge(bot, dx, dz, EDGE_PROGRESS_THRESHOLD);
     }
 
     public boolean isLandingStepValid(World world, int stepX, int stepY, int stepZ) {
-        if (stepY <= 0 || stepY >= 255) {
-            return false;
-        }
-        BlockPos landPos = new BlockPos(stepX, stepY, stepZ);
-        if (!CellClassifier.isSolidSupport(world, landPos.down())) {
-            return false;
-        }
-        return CellClassifier.isPassable(world, landPos)
-                && CellClassifier.isPassable(world, landPos.up());
+        return JumpFeasibility.isLandingValid(world, stepX, stepY, stepZ);
     }
 
     public void applyAirControl(
@@ -165,16 +285,5 @@ public final class ParkourController {
             bot.motionX += dirX * boost;
             bot.motionZ += dirZ * boost;
         }
-    }
-
-    private static boolean isNearForwardBlockEdge(double posX, double posZ, double dx, double dz) {
-        double len = Math.hypot(dx, dz);
-        if (len < 0.001D) {
-            return false;
-        }
-        double relX = posX - (Math.floor(posX) + 0.5D);
-        double relZ = posZ - (Math.floor(posZ) + 0.5D);
-        double forwardProgress = relX * (dx / len) + relZ * (dz / len);
-        return forwardProgress >= EDGE_PROGRESS_THRESHOLD;
     }
 }

@@ -36,7 +36,9 @@ public final class CameraController {
         double dz = targetZ - bot.posZ;
         double horizDist = Math.sqrt(dx * dx + dz * dz);
 
-        float desiredYaw = (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
+        float desiredYaw = horizDist > 0.05D
+                ? (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F
+                : bot.rotationYaw;
         float desiredPitch = MathHelper.clamp(
                 (float) (-(MathHelper.atan2(dy, horizDist) * (180.0D / Math.PI))),
                 -85.0F,
@@ -60,7 +62,9 @@ public final class CameraController {
         double dz = targetZ - bot.posZ;
         double horizDist = Math.sqrt(dx * dx + dz * dz);
 
-        float desiredYaw = (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
+        float desiredYaw = horizDist > 0.05D
+                ? (float) (MathHelper.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F
+                : bot.rotationYaw;
         float desiredPitch = MathHelper.clamp(
                 (float) (-(MathHelper.atan2(dy, horizDist) * (180.0D / Math.PI))),
                 -85.0F,
@@ -76,7 +80,7 @@ public final class CameraController {
         bot.rotationYaw = yaw;
         bot.rotationYawHead = yaw;
         bot.renderYawOffset = yaw;
-        bot.rotationPitch = MathHelper.clamp(pitch, -85.0F, 85.0F);
+        bot.rotationPitch = MathHelper.clamp(pitch, -89.5F, 89.5F);
     }
 
     public static void updateBodyYaw(EntityAutomaton bot, float headYaw, boolean sprinting) {

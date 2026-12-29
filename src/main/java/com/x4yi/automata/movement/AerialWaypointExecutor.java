@@ -60,8 +60,8 @@ final class AerialWaypointExecutor {
             automaton.getFlightController().commandFlight(worldTime, true, 1.0F);
             FlightController.steerToward(automaton, aimX, aimY, aimZ, FLY_TURN_RATE_DEG, 1.0F);
             double dy = PackedPos.unpackY(aimPacked) - automaton.posY;
-            if (dy > CLIMB_ASSIST_DY_THRESHOLD && hasClimbHeadroom(automaton)) {
-                FlightController.applyVerticalClimbAssist(automaton, dy);
+            if ((dy > CLIMB_ASSIST_DY_THRESHOLD || automaton.collidedHorizontally) && hasClimbHeadroom(automaton)) {
+                FlightController.applyVerticalClimbAssist(automaton, Math.max(dy, 2.0D));
             }
             return;
         }
