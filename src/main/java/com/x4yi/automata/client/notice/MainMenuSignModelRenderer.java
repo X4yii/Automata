@@ -89,11 +89,9 @@ final class MainMenuSignModelRenderer {
             enableUiBlend();
 
             GlStateManager.translate(0.0F, -0.50F, -0.072F);
-            GlStateManager.scale(
-                    NoticeSceneSpec.SIGN_TEXT_UNIT,
-                    NoticeSceneSpec.SIGN_TEXT_UNIT,
-                    NoticeSceneSpec.SIGN_TEXT_UNIT);
-            drawSignText(mc.fontRenderer, title, body);
+            TextFit fit = computeTextFit(mc.fontRenderer, title, body);
+            GlStateManager.scale(fit.textUnit, fit.textUnit, fit.textUnit);
+            drawSignText(mc.fontRenderer, fit);
         } finally {
             GlStateManager.depthMask(prevDepthMask);
             RenderHelper.disableStandardItemLighting();
@@ -157,23 +155,59 @@ final class MainMenuSignModelRenderer {
         }
     }
 
-    private static void drawSignText(FontRenderer font, String title, String body) {
-        List<String> titleLines = font.listFormattedStringToWidth(title, NoticeSceneSpec.SIGN_TEXT_WRAP_WIDTH);
-        List<String> bodyLines = font.listFormattedStringToWidth(body, NoticeSceneSpec.SIGN_TEXT_WRAP_WIDTH);
-        int titleCount = Math.min(2, titleLines.size());
-        int bodyCount = Math.min(Math.max(1, 5 - titleCount), bodyLines.size());
-        int totalLines = titleCount + bodyCount;
-        int curY = -(totalLines * (font.FONT_HEIGHT + 1)) / 2;
-        for (int i = 0; i < titleCount; i++) {
-            String line = titleLines.get(i);
-            font.drawString(line, -font.getStringWidth(line) / 2, curY, NoticeSceneSpec.SIGN_TITLE_COLOR);
-            curY += font.FONT_HEIGHT + 1;
+    private record TextFit(float textUnit, List<String> titleLines, List<String> bodyLines, int totalHeight) {}
+
+    private static TextFit computeTextFit(FontRenderer font, String title, String body) {
+        int lineStep = font.FONT_HEIGHT + NoticeSceneSpec.SIGN_TEXT_LINE_GAP;
+        TextFit fallback = null;
+        for (float unit = NoticeSceneSpec.SIGN_TEXT_UNIT_MAX;
+                unit >= NoticeSceneSpec.SIGN_TEXT_UNIT_MIN - 0.00001F;
+                unit -= NoticeSceneSpec.SIGN_TEXT_UNIT_STEP) {
+            float clampedUnit = Math.max(NoticeSceneSpec.SIGN_TEXT_UNIT_MIN, unit);
+            int maxWidth = Math.max(
+                    NoticeSceneSpec.SIGN_TEXT_MIN_WRAP_WIDTH,
+                    (int) (NoticeSceneSpec.SIGN_BOARD_INNER_WIDTH / clampedUnit));
+            float maxHeight = NoticeSceneSpec.SIGN_BOARD_INNER_HEIGHT / clampedUnit;
+            List<String> titleLines = font.listFormattedStringToWidth(title, maxWidth);
+            List<String> bodyLines = font.listFormattedStringToWidth(body, maxWidth);
+            int totalLines = titleLines.size() + bodyLines.size();
+            int sectionGap = (!titleLines.isEmpty() && !bodyLines.isEmpty())
+                    ? NoticeSceneSpec.SIGN_TEXT_SECTION_GAP
+                    : 0;
+            int totalHeight = totalLines > 0
+                    ? totalLines * lineStep - NoticeSceneSpec.SIGN_TEXT_LINE_GAP + sectionGap
+                    : 0;
+            TextFit candidate = new TextFit(clampedUnit, titleLines, bodyLines, totalHeight);
+            fallback = candidate;
+            if (totalHeight <= maxHeight && linesFitWidth(font, titleLines, maxWidth) && linesFitWidth(font, bodyLines, maxWidth)) {
+                return candidate;
+            }
         }
-        curY += 1;
-        for (int i = 0; i < bodyCount; i++) {
-            String line = bodyLines.get(i);
+        return fallback;
+    }
+
+    private static boolean linesFitWidth(FontRenderer font, List<String> lines, int maxWidth) {
+        for (String line : lines) {
+            if (font.getStringWidth(line) > maxWidth) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void drawSignText(FontRenderer font, TextFit fit) {
+        int lineStep = font.FONT_HEIGHT + NoticeSceneSpec.SIGN_TEXT_LINE_GAP;
+        int curY = -fit.totalHeight / 2;
+        for (String line : fit.titleLines) {
+            font.drawString(line, -font.getStringWidth(line) / 2, curY, NoticeSceneSpec.SIGN_TITLE_COLOR);
+            curY += lineStep;
+        }
+        if (!fit.titleLines.isEmpty() && !fit.bodyLines.isEmpty()) {
+            curY += NoticeSceneSpec.SIGN_TEXT_SECTION_GAP;
+        }
+        for (String line : fit.bodyLines) {
             font.drawString(line, -font.getStringWidth(line) / 2, curY, NoticeSceneSpec.SIGN_TEXT_COLOR);
-            curY += font.FONT_HEIGHT + 1;
+            curY += lineStep;
         }
     }
 

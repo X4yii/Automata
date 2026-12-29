@@ -129,8 +129,23 @@ public final class DebugWorldRenderer {
             if (snapshot.headBreakTarget != Long.MIN_VALUE) {
                 renderPlannedBreakBlocks(snapshot, r, g, b, alphaScale);
             }
+            if (snapshot.placeFailTarget != Long.MIN_VALUE && snapshot.placeFailCount > 0) {
+                renderPlaceFailureBox(snapshot.placeFailTarget, alphaScale);
+            }
         }
         renderReservationGroups(DebugSyncClient.getReservationGroups(), alphaScale);
+    }
+
+    private static void renderPlaceFailureBox(long packedTarget, float alphaScale) {
+        int x = PackedPos.unpackX(packedTarget);
+        int y = PackedPos.unpackY(packedTarget);
+        int z = PackedPos.unpackZ(packedTarget);
+        GlStateManager.glLineWidth(2.6F);
+        Tessellator tess = Tessellator.getInstance();
+        BufferBuilder buf = tess.getBuffer();
+        buf.begin(GL11.GL_LINES, DefaultVertexFormats.POSITION_COLOR);
+        emitBoxLines(buf, x - 0.02D, y - 0.02D, z - 0.02D, x + 1.02D, y + 1.02D, z + 1.02D, 1.0F, 0.22F, 0.12F, 0.95F * alphaScale);
+        tess.draw();
     }
 
     static void computeBotColor(int entityId, float[] outRgb) {

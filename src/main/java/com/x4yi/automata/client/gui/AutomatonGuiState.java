@@ -74,7 +74,13 @@ public final class AutomatonGuiState {
         this.completionOrdinalState.set(this.taskConfig.getCompletionBehavior().ordinal());
     }
 
+    private boolean propertiesBound;
+
     public void bindProperties(ContainerAutomaton container) {
+        if (propertiesBound) {
+            return;
+        }
+        propertiesBound = true;
         NetworkSyncHelper.bindContainerPropertyToFloat32(
                 container, ContainerAutomaton.PROP_HEALTH_LOW, ContainerAutomaton.PROP_HEALTH_HIGH, healthState);
         NetworkSyncHelper.bindContainerPropertyToFloat32(
@@ -108,6 +114,10 @@ public final class AutomatonGuiState {
     }
 
     private final List<String> decisionTrace = new ArrayList<>();
+
+    public void clearSnapshotListeners() {
+        snapshotListeners.clear();
+    }
 
     public void addSnapshotListener(Runnable listener) {
         snapshotListeners.add(listener);

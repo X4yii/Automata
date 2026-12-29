@@ -2,15 +2,14 @@ package com.x4yi.automata.client.gui;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
-import com.x4yi.x4ui.api.client.gui.IGraphics;
 import com.x4yi.x4ui.client.gui.base.GuiBaseContainer;
 import com.x4yi.x4ui.client.gui.component.GuiButton;
 import com.x4yi.x4ui.client.gui.component.GuiComponent;
 import com.x4yi.x4ui.client.gui.component.GuiLabel;
-import com.x4yi.x4ui.client.gui.component.GuiModelRender;
 import com.x4yi.x4ui.client.gui.component.GuiPanel;
-import com.x4yi.x4ui.client.gui.component.GuiSlot;
+import com.x4yi.x4ui.client.gui.component.GuiProgressBar;
 import com.x4yi.x4ui.client.gui.component.layout.DockSide;
 import com.x4yi.x4ui.client.gui.component.layout.FlexAlign;
 import com.x4yi.x4ui.client.gui.component.layout.FlexDirection;
@@ -21,8 +20,6 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
 import com.x4yi.automata.api.AutomataAPI;
-import com.x4yi.automata.client.RenderAutomaton;
-import com.x4yi.automata.client.gui.AutomataUiTheme.StatBarComponent;
 import com.x4yi.automata.entity.EntityAutomaton;
 import com.x4yi.automata.gui.ContainerAutomaton;
 
@@ -35,7 +32,6 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
         "gui.automata.tab.squad",
         "gui.automata.tab.telemetry"
     };
-    private static final String[] TAB_FALLBACKS = { "Overview", "Tasks", "Squad", "Telemetry" };
 
     private final ContainerAutomaton container;
     private final EntityAutomaton bot;
@@ -46,14 +42,14 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
     private OverviewTabView overviewTab;
 
     private GuiPanel window;
-    private GuiPanel bodyRow;
     private GuiLabel titleLabel;
     private GuiLabel statusBadge;
-    private StatBarComponent healthBar;
-    private StatBarComponent hungerBar;
-    private StatBarComponent loadBar;
-
+    private GuiLabel errorBanner;
+    private GuiProgressBar healthBar;
+    private GuiProgressBar hungerBar;
+    private GuiProgressBar loadBar;
     private int activeTabIndex = 0;
+    private boolean screenOpen;
 
     public GuiAutomatonScreen(ContainerAutomaton container) {
         super(container);
@@ -67,8 +63,10 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
 
     @Override
     protected void initComponents() {
+        screenOpen = true;
         navButtons.clear();
         tabViews.clear();
+        state.clearSnapshotListeners();
 
         window = createCenteredWindow(AutomataUiTheme.MAX_WINDOW_W, AutomataUiTheme.MAX_WINDOW_H)
                 .withFlexDirection(FlexDirection.VERTICAL)
@@ -81,7 +79,12 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
 
         window.add(buildHeaderBar());
 
-        bodyRow = window.add(GuiPanel.row(8)
+        this.errorBanner = window.add(GuiLabel.of("", AutomataUiTheme.COLOR_RED), lbl -> {
+            lbl.withPercentWidth(1.0F);
+            lbl.setVisible(false);
+        });
+
+        GuiPanel bodyRow = window.add(GuiPanel.row(8)
                 .withHugContent(false)
                 .withPercentWidth(-1.0F)
                 .withAlignItems(FlexAlign.STRETCH));
@@ -99,13 +102,7 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
         contentHost.withFlex(1.0F, 1.0F);
 
         this.overviewTab = new OverviewTabView(
-                this,
-                container,
-                bot,
-                state,
-                this::sendActionToServer,
-                this::refreshSnapshot,
-                this::syncAttachedBackpackDrawer);
+                this, container, bot, state, this::sendActionToServer, this::refreshSnapshot, this::syncAttachedBackpackDrawer);
         TasksLogisticsTabView tasksTab = new TasksLogisticsTabView(
                 bot, state, this::sendActionToServer, this::refreshSnapshot);
         BehaviorSquadTabView squadTab = new BehaviorSquadTabView(
@@ -139,8 +136,14 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
     }
 
     @Override
-    public void updateScreen() {
-        super.updateScreen();
+    public void onGuiClosed() {
+        screenOpen = false;
+        state.clearSnapshotListeners();
+        super.onGuiClosed();
+    }
+
+    @Override
+    protected void onScreenTick() {
         if (overviewTab != null && activeTabIndex == 0) {
             overviewTab.pollLiveBackpackSlot();
         }
@@ -184,21 +187,31 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
                 .withAlignItems(FlexAlign.CENTER);
         header.withSize(0, 24);
 
-        this.titleLabel = header.add(GuiLabel.of("AUTOMATON #" + bot.getEntityId(), AutomataUiTheme.COLOR_TEXT));
-        this.statusBadge = header.add(GuiLabel.of("[IDLE]", AutomataUiTheme.COLOR_ACCENT));
+        this.titleLabel = header.add(GuiLabel.of(
+                AutomataUiTheme.tr("gui.automata.header.default_name", bot.getEntityId()),
+                AutomataUiTheme.COLOR_TEXT));
+        this.statusBadge = header.add(GuiLabel.of(
+                "[" + AutomataUiTheme.tr("automata.job.automata.idle.name").toUpperCase(Locale.ROOT) + "]",
+                AutomataUiTheme.COLOR_ACCENT));
         header.add(GuiPanel.spacer());
 
-        this.healthBar = header.add(new StatBarComponent(58, 12, "HP", AutomataUiTheme.COLOR_GREEN),
+        this.healthBar = header.add(AutomataUiTheme.makeStatBar(
+                AutomataUiTheme.STAT_BAR_W, AutomataUiTheme.STAT_BAR_H,
+                AutomataUiTheme.tr("gui.automata.stat.hp"), AutomataUiTheme.COLOR_GREEN),
                 bar -> bar.withFlexShrink(1.0F).withMinWidth(36));
-        this.hungerBar = header.add(new StatBarComponent(58, 12, "Food", AutomataUiTheme.COLOR_AMBER),
+        this.hungerBar = header.add(AutomataUiTheme.makeStatBar(
+                AutomataUiTheme.STAT_BAR_W, AutomataUiTheme.STAT_BAR_H,
+                AutomataUiTheme.tr("gui.automata.stat.food"), AutomataUiTheme.COLOR_AMBER),
                 bar -> bar.withFlexShrink(1.0F).withMinWidth(36));
-        this.loadBar = header.add(new StatBarComponent(54, 12, "Load", AutomataUiTheme.COLOR_ACCENT),
+        this.loadBar = header.add(AutomataUiTheme.makeStatBar(
+                AutomataUiTheme.STAT_BAR_LOAD_W, AutomataUiTheme.STAT_BAR_H,
+                AutomataUiTheme.tr("gui.automata.stat.bag"), AutomataUiTheme.COLOR_ACCENT),
                 bar -> bar.withFlexShrink(1.0F).withMinWidth(34));
         return header;
     }
 
     private GuiPanel buildSidebar() {
-        GuiPanel sidebar = GuiPanel.column(4)
+        GuiPanel sidebar = GuiPanel.column(AutomataUiTheme.ROW_GAP)
                 .withHugContent(false)
                 .withPercentWidth(0.24F)
                 .withPadding(6)
@@ -206,7 +219,7 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
                 .withBorder(1, AutomataUiTheme.COLOR_BORDER)
                 .withCornerRadius(4)
                 .withAlignItems(FlexAlign.CENTER);
-        sidebar.withMinWidth(68);
+        sidebar.withMinWidth(74);
 
         GuiPanel previewBox = sidebar.add(GuiPanel.column(2)
                 .withHugContent(true)
@@ -228,10 +241,12 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
 
         for (int i = 0; i < TAB_KEYS.length; i++) {
             final int tabIdx = i;
-            String tabLabel = tr(TAB_KEYS[i], TAB_FALLBACKS[i]);
+            String tabLabel = AutomataUiTheme.tr(TAB_KEYS[i]);
             GuiButton navBtn = sidebar.add(
-                    GuiButton.of(tabLabel, () -> selectTab(tabIdx)).withVariant(GuiButton.Variant.GHOST),
-                    btn -> btn.withSize(64, 18).withPercentWidth(1.0F));
+                    GuiButton.of(tabLabel, () -> selectTab(tabIdx))
+                            .withVariant(GuiButton.Variant.GHOST)
+                            .withTooltip(tabLabel),
+                    btn -> btn.withSize(64, AutomataUiTheme.BTN_H).withPercentWidth(1.0F));
             navButtons.add(navBtn);
         }
         return sidebar;
@@ -275,10 +290,19 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
         float maxHp = Math.max(1.0F, state.maxHealthState.get());
         float food = state.hungerState.get();
         float load = state.loadState.get();
+        int loadPct = Math.round(load * 100.0F);
 
-        healthBar.setValue(hp / maxHp, String.format("HP %.0f/%.0f", hp, maxHp));
-        hungerBar.setValue(food / 20.0F, String.format("Food %.0f", food));
-        loadBar.setValue(load, "Bag " + Math.round(load * 100.0F) + "%");
+        healthBar.setProgress(hp / maxHp);
+        healthBar.withOverlayText(String.format(Locale.ROOT, "%s %.0f/%.0f", AutomataUiTheme.tr("gui.automata.stat.hp"), hp, maxHp));
+        healthBar.withTooltip(AutomataUiTheme.tr("gui.automata.stat.hp_tip", Math.round(hp), Math.round(maxHp)));
+
+        hungerBar.setProgress(food / AutomataUiTheme.MAX_FOOD_VALUE);
+        hungerBar.withOverlayText(String.format(Locale.ROOT, "%s %.0f", AutomataUiTheme.tr("gui.automata.stat.food"), food));
+        hungerBar.withTooltip(AutomataUiTheme.tr("gui.automata.stat.food_tip", Math.round(food), (int) AutomataUiTheme.MAX_FOOD_VALUE));
+
+        loadBar.setProgress(load);
+        loadBar.withOverlayText(AutomataUiTheme.tr("gui.automata.stat.bag") + " " + loadPct + "%");
+        loadBar.withTooltip(AutomataUiTheme.tr("gui.automata.stat.bag_tip", loadPct));
     }
 
     private void updateHeaderStatus() {
@@ -288,70 +312,47 @@ public class GuiAutomatonScreen extends GuiBaseContainer {
         if (titleLabel != null) {
             String customName = state.getAutomatonName();
             titleLabel.setText(customName == null || customName.isEmpty()
-                    ? "AUTOMATON #" + bot.getEntityId()
+                    ? AutomataUiTheme.tr("gui.automata.header.default_name", bot.getEntityId())
                     : customName + " (#" + bot.getEntityId() + ")");
         }
         boolean downed = Boolean.TRUE.equals(state.downedState.get());
-        int ord = state.jobOrdinalState.get() != null ? state.jobOrdinalState.get() : 0;
-        String jobTitle = TasksLogisticsTabView.formatJobTitle(AutomataAPI.getJobRegistry().getByIndex(ord));
+        Integer ord = state.jobOrdinalState.get();
+        String jobTitle = TasksLogisticsTabView.formatJobTitle(
+                ord != null ? AutomataAPI.getJobRegistry().getByIndex(ord) : AutomataAPI.getJob(state.getTaskConfig().getJobId()));
         if (downed) {
-            statusBadge.setText("[" + tr("gui.automata.status.downed", "DOWNED") + "]");
+            statusBadge.setText("[" + AutomataUiTheme.tr("gui.automata.status.downed") + "]");
             statusBadge.setColor(AutomataUiTheme.COLOR_RED);
         } else {
-            statusBadge.setText("[" + jobTitle.toUpperCase() + "]");
+            statusBadge.setText("[" + jobTitle.toUpperCase(Locale.ROOT) + "]");
             statusBadge.setColor(AutomataUiTheme.COLOR_ACCENT);
         }
-    }
-
-    private static String tr(String key, String fallback) {
-        return net.minecraft.client.resources.I18n.hasKey(key)
-                ? net.minecraft.client.resources.I18n.format(key)
-                : fallback;
+        List<String> trace = state.getDecisionTrace();
+        statusBadge.withTooltip(trace.isEmpty() ? jobTitle : trace.get(0));
     }
 
     private void refreshSnapshot() {
         NBTTagCompound params = new NBTTagCompound();
         params.setInteger("entityId", bot.getEntityId());
         request("automata:get_snapshot", params, result -> {
-            if (result.isOk()) {
-                state.applySnapshot(result.getData());
-            }
-        });
-    }
-
-    private static final class AutomatonPreviewRender extends GuiModelRender {
-
-        private static final int PREVIEW_OFFSET_Y = 22;
-
-        private final EntityAutomaton bot;
-
-        AutomatonPreviewRender(EntityAutomaton bot, int height) {
-            super(0, 0, 56, height);
-            this.bot = bot;
-            setEntity(bot);
-        }
-
-        @Override
-        protected void renderSelf(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
-            int absX = getAbsoluteX();
-            int absY = getAbsoluteY();
-            if (width <= 0 || height <= 0) {
+            if (!screenOpen) {
                 return;
             }
-            int savedHurt = bot.hurtTime;
-            int savedDeath = bot.deathTime;
-            bot.hurtTime = 0;
-            bot.deathTime = 0;
-            RenderAutomaton.setGuiPreviewRender(true);
-            gfx.pushClip(absX, absY, width, height);
-            try {
-                super.renderSelf(gfx, mouseX, mouseY - PREVIEW_OFFSET_Y, partialTicks);
-            } finally {
-                gfx.popClip();
-                RenderAutomaton.setGuiPreviewRender(false);
-                bot.hurtTime = savedHurt;
-                bot.deathTime = savedDeath;
+            if (result.isOk() && result.getData() != null) {
+                if (errorBanner != null && errorBanner.isVisible()) {
+                    errorBanner.setVisible(false);
+                    if (window != null) {
+                        window.requestLayout();
+                    }
+                }
+                state.applySnapshot(result.getData());
+            } else if (errorBanner != null) {
+                String msg = result.getErrorMessage();
+                errorBanner.setText(msg != null && !msg.isEmpty() ? msg : AutomataUiTheme.tr("gui.automata.error.rpc_failed"));
+                errorBanner.setVisible(true);
+                if (window != null) {
+                    window.requestLayout();
+                }
             }
-        }
+        });
     }
 }

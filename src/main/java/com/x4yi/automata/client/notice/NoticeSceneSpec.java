@@ -24,7 +24,7 @@ public final class NoticeSceneSpec {
     public static final int RIGHT_GUTTER_STACKED_MIN = 96;
     public static final int MIN_VIEWPORT_WIDTH = 423;
     public static final int MIN_VIEWPORT_HEIGHT = 166;
-    public static final int MAX_SIGNS_TOTAL_WIDTH = 248;
+    public static final int MAX_SIGNS_TOTAL_WIDTH = 288;
     public static final int MIN_SIGNS_TOTAL_WIDTH = 120;
     public static final int MIN_HORIZONTAL_BUTTONS_WIDTH = 166;
     public static final float CLOSE_BUTTON_WIDTH_RATIO = 0.30F;
@@ -53,8 +53,14 @@ public final class NoticeSceneSpec {
     public static final float SIGN_YAW_HORIZONTAL = 2.5F;
     public static final float SIGN_YAW_STACKED = 1.5F;
     public static final float SIGN_PITCH_DEG = -1.5F;
-    public static final float SIGN_TEXT_UNIT = 0.0108F;
-    public static final int SIGN_TEXT_WRAP_WIDTH = 128;
+    public static final float SIGN_BOARD_INNER_WIDTH = 1.40F;
+    public static final float SIGN_BOARD_INNER_HEIGHT = 0.66F;
+    public static final float SIGN_TEXT_UNIT_MAX = 0.0150F;
+    public static final float SIGN_TEXT_UNIT_MIN = 0.0085F;
+    public static final float SIGN_TEXT_UNIT_STEP = 0.0005F;
+    public static final int SIGN_TEXT_MIN_WRAP_WIDTH = 40;
+    public static final int SIGN_TEXT_LINE_GAP = 1;
+    public static final int SIGN_TEXT_SECTION_GAP = 2;
     public static final float CRACK_ALPHA = 0.5F;
     public static final float CRACK_POLYGON_OFFSET = -3.0F;
 

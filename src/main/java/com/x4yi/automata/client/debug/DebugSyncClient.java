@@ -40,11 +40,24 @@ public final class DebugSyncClient {
         public final PathResult path;
         public final long headBreakTarget;
         public final VoxelOutline.EdgeBuffer breakEdges;
+        @Nullable
+        public final String placeFailReason;
+        public final int placeFailCount;
+        public final long placeFailTarget;
 
-        BotSnapshot(@Nullable PathResult path, long headBreakTarget, VoxelOutline.EdgeBuffer breakEdges) {
+        BotSnapshot(
+                @Nullable PathResult path,
+                long headBreakTarget,
+                VoxelOutline.EdgeBuffer breakEdges,
+                @Nullable String placeFailReason,
+                int placeFailCount,
+                long placeFailTarget) {
             this.path = path;
             this.headBreakTarget = headBreakTarget;
             this.breakEdges = breakEdges;
+            this.placeFailReason = placeFailReason;
+            this.placeFailCount = placeFailCount;
+            this.placeFailTarget = placeFailTarget;
         }
     }
 
@@ -177,7 +190,14 @@ public final class DebugSyncClient {
                     }
                 }
             }
-            BOT_SNAPSHOTS.put(entityId, new BotSnapshot(path, headBreak, breakEdges));
+            String placeFailReason = botTag.hasKey("placeFail", Constants.NBT.TAG_STRING)
+                    ? botTag.getString("placeFail")
+                    : null;
+            int placeFailCount = botTag.getInteger("placeFails");
+            long placeFailTarget = botTag.hasKey("placeTarget", Constants.NBT.TAG_LONG)
+                    ? botTag.getLong("placeTarget")
+                    : Long.MIN_VALUE;
+            BOT_SNAPSHOTS.put(entityId, new BotSnapshot(path, headBreak, breakEdges, placeFailReason, placeFailCount, placeFailTarget));
         }
 
         RESERVATION_GROUPS.clear();

@@ -21,7 +21,6 @@ import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 import net.minecraftforge.fml.relauncher.Side;
 
 import com.x4yi.automata.AutomataMod;
-import com.x4yi.automata.client.gui.AutomaStaffHudOverlay;
 import com.x4yi.automata.item.DevStaffMode;
 import com.x4yi.automata.item.ItemAutomaDevStaff;
 import com.x4yi.automata.item.ItemAutomaStaff;
@@ -115,7 +114,7 @@ public final class RegionSelectionRenderer {
 
         if (!player.getHeldItemMainhand().isEmpty()
                 && player.getHeldItemMainhand().getItem() instanceof ItemAutomaDevStaff) {
-            DevStaffMode devMode = AutomaStaffHudOverlay.getActiveDevMode();
+            DevStaffMode devMode = ItemAutomaDevStaff.getActiveMode(player.getHeldItemMainhand());
             if (devMode == DevStaffMode.REVIVE_BOTS || devMode == DevStaffMode.HEAL_AND_FEED) {
                 BlockPos aim = ItemAutomaDevStaff.computeAimPoint(player, ItemAutomaDevStaff.DEV_RAYCAST_RANGE);
                 if (aim != null) {

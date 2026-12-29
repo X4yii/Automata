@@ -16,7 +16,6 @@ import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.RayTraceResult;
 import net.minecraft.util.math.Vec3d;
-import net.minecraftforge.client.event.MouseEvent;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -24,7 +23,7 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.relauncher.Side;
 
 import com.x4yi.automata.AutomataMod;
-import com.x4yi.automata.client.gui.AutomaStaffHudOverlay;
+import com.x4yi.automata.client.gui.GuiStaffModeScreen;
 import com.x4yi.automata.entity.EntityAutomaton;
 import com.x4yi.automata.item.AutomaStaffMode;
 import com.x4yi.automata.item.DevStaffMode;
@@ -40,36 +39,40 @@ public final class ClientInteractHandler {
 
     @SubscribeEvent
     public static void onRightClickEmpty(PlayerInteractEvent.RightClickEmpty event) {
-        if (event.getHand() == EnumHand.MAIN_HAND) {
-            tryOpenRemoteAutomatonGui(event.getEntityPlayer());
+        if (event.getHand() != EnumHand.MAIN_HAND) {
+            return;
         }
+        EntityPlayer player = event.getEntityPlayer();
+        if (tryOpenStaffGui(player)) {
+            return;
+        }
+        tryOpenRemoteAutomatonGui(player);
     }
 
     @SubscribeEvent
     public static void onRightClickItem(PlayerInteractEvent.RightClickItem event) {
-        if (event.getEntityPlayer().world.isRemote && event.getHand() == EnumHand.MAIN_HAND) {
-            tryOpenRemoteAutomatonGui(event.getEntityPlayer());
+        if (!event.getEntityPlayer().world.isRemote || event.getHand() != EnumHand.MAIN_HAND) {
+            return;
         }
+        EntityPlayer player = event.getEntityPlayer();
+        if (tryOpenStaffGui(player)) {
+            event.setCanceled(true);
+            return;
+        }
+        tryOpenRemoteAutomatonGui(player);
     }
 
-    @SubscribeEvent
-    public static void onMouseWheel(MouseEvent event) {
-        if (event.getDwheel() == 0) {
-            return;
-        }
+    private static boolean tryOpenStaffGui(EntityPlayer player) {
         Minecraft mc = Minecraft.getMinecraft();
-        EntityPlayer player = mc.player;
-        if (mc.currentScreen != null || player == null || !player.isSneaking()) {
-            return;
+        if (mc.currentScreen != null || RegionSelectionController.isActive() || !player.isSneaking()) {
+            return false;
         }
         ItemStack held = player.getHeldItemMainhand();
-        if (!held.isEmpty() && held.getItem() instanceof ItemAutomaStaff) {
-            event.setCanceled(true);
-            AutomaStaffHudOverlay.cycleMode(event.getDwheel() > 0 ? -1 : 1);
-        } else if (!held.isEmpty() && held.getItem() instanceof ItemAutomaDevStaff) {
-            event.setCanceled(true);
-            AutomaStaffHudOverlay.cycleDevMode(event.getDwheel() > 0 ? -1 : 1);
+        if (!held.isEmpty() && held.getItem() instanceof ItemAutomaDevStaff) {
+            GuiStaffModeScreen.open(held);
+            return true;
         }
+        return false;
     }
 
     @SubscribeEvent
@@ -85,7 +88,7 @@ public final class ClientInteractHandler {
         if (held.getItem() instanceof ItemAutomaDevStaff) {
             if (event.getTarget() instanceof EntityLivingBase living) {
                 event.setCanceled(true);
-                sendDevStaffEntity(living, AutomaStaffHudOverlay.getActiveDevMode());
+                sendDevStaffEntity(living, ItemAutomaDevStaff.getActiveMode(held));
             }
             return;
         }
@@ -94,7 +97,7 @@ public final class ClientInteractHandler {
         }
         if (event.getTarget() instanceof EntityAutomaton bot) {
             event.setCanceled(true);
-            dispatchStaffEntityClick(bot);
+            dispatchStaffEntityClick(held, bot);
         }
     }
 
@@ -109,7 +112,7 @@ public final class ClientInteractHandler {
             return;
         }
         if (held.getItem() instanceof ItemAutomaDevStaff) {
-            DevStaffMode devMode = AutomaStaffHudOverlay.getActiveDevMode();
+            DevStaffMode devMode = ItemAutomaDevStaff.getActiveMode(held);
             EntityLivingBase hitEntity = raycastLiving(player, ItemAutomaDevStaff.DEV_RAYCAST_RANGE);
             if (hitEntity != null) {
                 sendDevStaffEntity(hitEntity, devMode);
@@ -124,22 +127,34 @@ public final class ClientInteractHandler {
         if (!(held.getItem() instanceof ItemAutomaStaff)) {
             return;
         }
-        EntityAutomaton target = raycastAutomaton(player, REMOTE_RAYCAST_RANGE);
-        if (target != null) {
-            dispatchStaffEntityClick(target);
+        com.x4yi.automata.item.StaffInstruction activeInstr =
+                com.x4yi.automata.item.StaffInstruction.getActiveInstruction(held);
+        if (activeInstr != null && activeInstr.getType() == com.x4yi.automata.item.StaffInstruction.Type.CALL_NEARBY) {
+            NBTTagCompound callData = new NBTTagCompound();
+            callData.setBoolean("releaseOnly", player.isSneaking());
+            callData.setString("squad", activeInstr.getSquadFilter());
+            UINetwork.sendActionToServer("automata:staff_call_nearby", callData);
             return;
         }
-        AutomaStaffMode mode = AutomaStaffHudOverlay.getActiveMode();
+        EntityAutomaton target = raycastAutomaton(player, REMOTE_RAYCAST_RANGE);
+        if (target != null) {
+            dispatchStaffEntityClick(held, target);
+            return;
+        }
+        AutomaStaffMode mode = ItemAutomaStaff.getActiveMode(held);
         if (mode == AutomaStaffMode.SELECT_ZONE
                 || mode == AutomaStaffMode.ASSIGN_SAVING_CHEST
                 || mode == AutomaStaffMode.ASSIGN_SOURCE_CHEST
-                || ItemAutomaStaff.isMinerTargetMode(held)) {
+                || ItemAutomaStaff.isMinerTargetMode(held)
+                || (activeInstr != null
+                        && (activeInstr.getType() == com.x4yi.automata.item.StaffInstruction.Type.MINE_VEIN
+                                || activeInstr.getType() == com.x4yi.automata.item.StaffInstruction.Type.STRIP_MINE))) {
             Vec3d eyes = player.getPositionEyes(1.0F);
             Vec3d look = player.getLook(1.0F);
             Vec3d end = eyes.add(look.x * REMOTE_RAYCAST_RANGE, look.y * REMOTE_RAYCAST_RANGE, look.z * REMOTE_RAYCAST_RANGE);
             RayTraceResult blockHit = player.world.rayTraceBlocks(eyes, end, false, true, false);
             if (blockHit != null && blockHit.typeOfHit == RayTraceResult.Type.BLOCK) {
-                sendStaffLeftClickBlock(blockHit.getBlockPos().toLong(), player.isSneaking(), mode);
+                sendStaffLeftClickBlock(blockHit.getBlockPos().toLong(), blockHit.sideHit, player.isSneaking(), mode);
             }
         }
     }
@@ -156,24 +171,28 @@ public final class ClientInteractHandler {
         }
         if (held.getItem() instanceof ItemAutomaDevStaff) {
             event.setCanceled(true);
-            sendDevStaffPoint(event.getPos().toLong(), AutomaStaffHudOverlay.getActiveDevMode());
+            sendDevStaffPoint(event.getPos().toLong(), ItemAutomaDevStaff.getActiveMode(held));
             return;
         }
         if (!(held.getItem() instanceof ItemAutomaStaff)) {
             return;
         }
-        AutomaStaffMode mode = AutomaStaffHudOverlay.getActiveMode();
+        com.x4yi.automata.item.StaffInstruction activeInstr = com.x4yi.automata.item.StaffInstruction.getActiveInstruction(held);
+        AutomaStaffMode mode = ItemAutomaStaff.getActiveMode(held);
         if (mode == AutomaStaffMode.ASSIGN_SAVING_CHEST
                 || mode == AutomaStaffMode.ASSIGN_SOURCE_CHEST
                 || mode == AutomaStaffMode.SELECT_ZONE
-                || ItemAutomaStaff.isMinerTargetMode(held)) {
+                || ItemAutomaStaff.isMinerTargetMode(held)
+                || (activeInstr != null
+                        && (activeInstr.getType() == com.x4yi.automata.item.StaffInstruction.Type.MINE_VEIN
+                                || activeInstr.getType() == com.x4yi.automata.item.StaffInstruction.Type.STRIP_MINE))) {
             event.setCanceled(true);
-            sendStaffLeftClickBlock(event.getPos().toLong(), player.isSneaking(), mode);
+            sendStaffLeftClickBlock(event.getPos().toLong(), event.getFace(), player.isSneaking(), mode);
         }
     }
 
-    private static void dispatchStaffEntityClick(EntityAutomaton bot) {
-        AutomaStaffMode mode = AutomaStaffHudOverlay.getActiveMode();
+    private static void dispatchStaffEntityClick(ItemStack held, EntityAutomaton bot) {
+        AutomaStaffMode mode = ItemAutomaStaff.getActiveMode(held);
         boolean ctrlToggleFollow = mode == AutomaStaffMode.TOGGLE_FOLLOW;
         boolean sneakBind = mode == AutomaStaffMode.ASSIGN_SAVING_CHEST || mode == AutomaStaffMode.ASSIGN_SOURCE_CHEST;
         sendStaffLeftClickEntity(bot, ctrlToggleFollow, sneakBind, mode);
@@ -190,9 +209,16 @@ public final class ClientInteractHandler {
         UINetwork.sendActionToServer("automata:staff_left_click_entity", data);
     }
 
-    private static void sendStaffLeftClickBlock(long posLong, boolean sneak, AutomaStaffMode mode) {
+    private static void sendStaffLeftClickBlock(
+            long posLong,
+            net.minecraft.util.EnumFacing face,
+            boolean sneak,
+            AutomaStaffMode mode) {
         NBTTagCompound data = new NBTTagCompound();
         data.setLong("pos", posLong);
+        if (face != null) {
+            data.setInteger("face", face.getIndex());
+        }
         data.setBoolean("sneak", sneak);
         if (mode != null) {
             data.setString("staffMode", mode.name());

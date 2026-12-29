@@ -1,5 +1,6 @@
-
 package com.x4yi.automata.client.gui;
+
+import java.util.List;
 
 import com.x4yi.x4ui.client.gui.component.GuiButton;
 import com.x4yi.x4ui.client.gui.component.GuiMarkdown;
@@ -22,19 +23,14 @@ public final class TelemetryTabView {
     public TelemetryTabView(EntityAutomaton bot, AutomatonGuiState state, Runnable refreshSnapshot) {
         this.root = AutomataUiTheme.createTabScroll();
 
-        GuiPanel card = AutomataUiTheme.makeCard(tr("gui.automata.telemetry.title", "Live Automaton Telemetry"), 6);
+        GuiPanel card = AutomataUiTheme.makeCard(AutomataUiTheme.tr("gui.automata.telemetry.title"), 6);
         this.markdown = card.add(new GuiMarkdown(0, 0, 260, ""), md -> md.withPercentWidth(1.0F));
-
-        card.add(GuiButton.of(tr("gui.automata.telemetry.refresh", "Refresh Snapshot"), refreshSnapshot).withVariant(GuiButton.Variant.PRIMARY),
-                btn -> btn.withSize(100, 16).withPercentWidth(1.0F));
+        card.add(GuiButton.of(AutomataUiTheme.tr("gui.automata.telemetry.refresh"), refreshSnapshot)
+                .withVariant(GuiButton.Variant.PRIMARY),
+                btn -> btn.withSize(100, AutomataUiTheme.SMALL_BTN_H).withPercentWidth(1.0F));
         root.add(card);
 
         state.addSnapshotListener(() -> updateTelemetry(bot, state));
-        markdown.bindState(state.healthState, v -> updateTelemetry(bot, state));
-        markdown.bindState(state.maxHealthState, v -> updateTelemetry(bot, state));
-        markdown.bindState(state.hungerState, v -> updateTelemetry(bot, state));
-        markdown.bindState(state.loadState, v -> updateTelemetry(bot, state));
-        markdown.bindState(state.jobOrdinalState, v -> updateTelemetry(bot, state));
         updateTelemetry(bot, state);
     }
 
@@ -43,27 +39,34 @@ public final class TelemetryTabView {
         int maxThreads = state.getServerMaxPathfindingThreads() > 0
                 ? state.getServerMaxPathfindingThreads()
                 : AutomataConfig.maxPathfindingThreads;
-        String safeChannel = cfg.getSquadChannel().isEmpty() ? "none" : sanitizeInlineCode(cfg.getSquadChannel());
-        String md = "### Automaton #" + bot.getEntityId() + "\n"
-                + "- **Job:** `" + cfg.getJobId() + "`\n"
-                + "- **Health:** `" + String.format("%.1f / %.1f", state.healthState.get(), state.maxHealthState.get()) + "`\n"
-                + "- **Hunger:** `" + String.format("%.1f / 20.0", state.hungerState.get()) + "`\n"
-                + "- **Inventory Load:** `" + Math.round(state.loadState.get() * 100.0F) + "%`\n"
-                + "- **Zone:** `" + AutomataUiTheme.formatPos(cfg.getPos1()) + "` -> `" + AutomataUiTheme.formatPos(cfg.getPos2()) + "`\n"
-                + "- **Squadmates:** `" + state.getSquadmates().size() + "` (Channel: `" + safeChannel + "`)\n"
-                + "- **Has Active Path:** `" + state.hasPath() + "`\n"
-                + "- **Loaded Chunk Tickets:** `" + state.getChunkTickets() + "`\n"
-                + "- **Max Path Threads:** `" + maxThreads + "`\n";
-        java.util.List<String> trace = state.getDecisionTrace();
+        String safeChannel = cfg.getSquadChannel().isEmpty()
+                ? AutomataUiTheme.tr("gui.automata.common.none")
+                : sanitizeInlineCode(cfg.getSquadChannel());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("### ").append(AutomataUiTheme.tr("gui.automata.header.default_name", bot.getEntityId())).append("\n");
+        sb.append("- **").append(AutomataUiTheme.tr("gui.automata.telemetry.job")).append(":** `")
+                .append(cfg.getJobId()).append("`\n");
+        sb.append("- **").append(AutomataUiTheme.tr("gui.automata.telemetry.zone")).append(":** `")
+                .append(AutomataUiTheme.formatPos(cfg.getPos1())).append("` -> `")
+                .append(AutomataUiTheme.formatPos(cfg.getPos2())).append("`\n");
+        sb.append("- **").append(AutomataUiTheme.tr("gui.automata.telemetry.squad")).append(":** `")
+                .append(state.getSquadmates().size()).append("` (`").append(safeChannel).append("`)\n");
+        sb.append("- **").append(AutomataUiTheme.tr("gui.automata.telemetry.active_path")).append(":** `")
+                .append(state.hasPath()).append("`\n");
+        sb.append("- **").append(AutomataUiTheme.tr("gui.automata.telemetry.chunk_tickets")).append(":** `")
+                .append(state.getChunkTickets()).append("`\n");
+        sb.append("- **").append(AutomataUiTheme.tr("gui.automata.telemetry.path_threads")).append(":** `")
+                .append(maxThreads).append("`\n");
+
+        List<String> trace = state.getDecisionTrace();
         if (!trace.isEmpty()) {
-            StringBuilder sb = new StringBuilder(md);
-            sb.append("\n### Decision Trace\n");
+            sb.append("\n### ").append(AutomataUiTheme.tr("gui.automata.telemetry.decision_trace")).append("\n");
             for (String entry : trace) {
                 sb.append("- `").append(sanitizeInlineCode(entry)).append("`\n");
             }
-            md = sb.toString();
         }
-        markdown.setText(md);
+        markdown.setText(sb.toString());
     }
 
     private static String sanitizeInlineCode(String raw) {
@@ -76,11 +79,4 @@ public final class TelemetryTabView {
     public GuiScrollPanel getRoot() {
         return root;
     }
-
-    private static String tr(String key, String fallback) {
-        return net.minecraft.client.resources.I18n.hasKey(key)
-                ? net.minecraft.client.resources.I18n.format(key)
-                : fallback;
-    }
 }
-

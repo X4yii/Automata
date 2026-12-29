@@ -1,12 +1,8 @@
-
 package com.x4yi.automata.client.gui;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 
@@ -20,9 +16,7 @@ import com.x4yi.x4ui.client.gui.component.GuiVirtualList;
 import com.x4yi.x4ui.client.gui.input.KeyCodes;
 import com.x4yi.x4ui.common.State;
 
-import net.minecraft.entity.EntityList;
 import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
@@ -31,19 +25,21 @@ import com.x4yi.automata.client.gui.AutomatonGuiState.SquadmateEntry;
 @SideOnly(Side.CLIENT)
 public final class BehaviorSquadTabView {
 
+    private static final int SQUAD_LIST_HEIGHT = 54;
+    private static final int SQUAD_ROW_HEIGHT = 16;
+
     private final GuiScrollPanel root;
     private final GuiTextInput squadChannelInput;
-    private final GuiTextInput filterSearchInput;
-    private final GuiButton whitelistButton;
-    private final GuiVirtualList<EntityFilterEntry> filterVirtualList;
     private final GuiTextInput nameInput;
     private final GuiTextInput skinInput;
     private final GuiLabel squadCountLabel;
     private final GuiVirtualList<SquadmateEntry> squadList;
+    private final EntityFilterCard filterCard;
     private final AutomatonGuiState state;
     private String lastSyncedSquad;
     private String lastSyncedName;
     private String lastSyncedSkin;
+    private boolean lastSyncedSlim;
 
     public BehaviorSquadTabView(
             AutomatonGuiState state,
@@ -52,171 +48,129 @@ public final class BehaviorSquadTabView {
         this.state = state;
         this.root = AutomataUiTheme.createTabScroll();
 
-        GuiPanel squadCard = AutomataUiTheme.makeCard(tr("gui.automata.squad.title", "Squad Coordination"), 4);
+        GuiPanel squadCard = AutomataUiTheme.makeCard(AutomataUiTheme.tr("gui.automata.squad.title"), AutomataUiTheme.ROW_GAP);
         squadCard.add(makeSyncedToggle(
-                "Squad Cooperation",
+                AutomataUiTheme.tr("gui.automata.squad.cooperation"),
                 state.squadCoopState,
                 () -> state.getTaskConfig().isSquadCooperation(),
                 "automata:toggle_squad",
                 sendAction,
                 refreshSnapshot));
-
-        GuiPanel chanRow = GuiPanel.row(4)
-                .withHugContent(true)
-                .withPercentWidth(1.0F);
-        this.squadChannelInput = chanRow.add(new GuiTextInput(0, 0, 0, 18), input -> {
-            input.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinWidth(48);
-            input.setPlaceholder(tr("gui.automata.squad.channel_placeholder", "Squad channel..."));
-            input.setSubmitKey(KeyCodes.ENTER);
-            input.onEnter(() -> submitSquadChannel(sendAction, refreshSnapshot));
-        });
-
-        chanRow.add(GuiButton.of(
-                tr("gui.automata.squad.apply", "Apply"),
-                () -> submitSquadChannel(sendAction, refreshSnapshot)).withVariant(GuiButton.Variant.PRIMARY),
-                btn -> btn.withSize(42, 18));
-
-        chanRow.add(GuiButton.of("x", () -> squadChannelInput.setText("")).withVariant(GuiButton.Variant.DANGER),
-                btn -> btn.withSize(18, 18));
-        squadCard.add(chanRow);
-
-        this.squadCountLabel = squadCard.add(GuiLabel.of("Nearby Squadmates: 0", AutomataUiTheme.COLOR_MUTED));
-
+        this.squadChannelInput = addApplyInputRow(
+                squadCard,
+                AutomataUiTheme.tr("gui.automata.squad.channel_placeholder"),
+                "channel",
+                "automata:set_squad_channel",
+                sendAction,
+                refreshSnapshot);
+        this.squadCountLabel = squadCard.add(GuiLabel.of(
+                AutomataUiTheme.tr("gui.automata.squad.nearby", 0),
+                AutomataUiTheme.COLOR_MUTED));
         this.squadList = squadCard.add(GuiVirtualList.of(
-                54,
-                16,
+                SQUAD_LIST_HEIGHT,
+                SQUAD_ROW_HEIGHT,
                 entry -> GuiLabel.of("", AutomataUiTheme.COLOR_TEXT).withPercentWidth(1.0F),
                 (comp, entry) -> {
                     GuiLabel lbl = (GuiLabel) comp;
                     String status = entry.downed
-                            ? "DOWN"
-                            : String.format("%.0f/%.0f HP", entry.health, entry.maxHealth);
-                    lbl.setText(String.format(
-                            "%s | %s | %s | %.0fm",
-                            entry.name,
-                            entry.job,
-                            status,
-                            entry.distance));
+                            ? AutomataUiTheme.tr("gui.automata.status.downed")
+                            : String.format(Locale.ROOT, "%.0f/%.0f %s",
+                                    entry.health, entry.maxHealth, AutomataUiTheme.tr("gui.automata.stat.hp"));
+                    lbl.setText(String.format(Locale.ROOT, "%s | %s | %s | %.0fm",
+                            entry.name, entry.job, status, entry.distance));
                     lbl.setColor(entry.downed ? AutomataUiTheme.COLOR_RED : AutomataUiTheme.COLOR_TEXT);
                 }));
         root.add(squadCard);
 
-        GuiPanel filterCard = AutomataUiTheme.makeCard("Entity Targeting Filter", 4);
-        GuiPanel searchRow = GuiPanel.row(4)
-                .withHugContent(true)
-                .withPercentWidth(1.0F);
+        this.filterCard = new EntityFilterCard(state, sendAction, refreshSnapshot);
+        root.add(this.filterCard.getCard());
 
-        this.filterSearchInput = searchRow.add(new GuiTextInput(0, 0, 0, 18), input -> {
-            input.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinWidth(48);
-            input.setPlaceholder("Search entity id...");
-            input.setSubmitKey(KeyCodes.ENTER);
-            input.setOnTextChanged(q -> rebuildFilterList());
-        });
-
-        this.whitelistButton = searchRow.add(GuiButton.of(
-                state.whitelistState.get() ? "Whitelist" : "Blacklist",
-                () -> {
-                    sendAction.accept("automata:toggle_whitelist", null);
-                    refreshSnapshot.run();
-                }).withVariant(GuiButton.Variant.PRIMARY));
-        whitelistButton.withSize(56, 18);
-        whitelistButton.bindState(state.whitelistState, wl ->
-                whitelistButton.setText(Boolean.TRUE.equals(wl) ? "Whitelist" : "Blacklist"));
-
-        searchRow.add(GuiButton.of("Clear", () -> {
-            sendAction.accept("automata:clear_filters", null);
-            refreshSnapshot.run();
-        }).withVariant(GuiButton.Variant.DANGER), btn -> btn.withSize(38, 18));
-        filterCard.add(searchRow);
-
-        this.filterVirtualList = filterCard.add(GuiVirtualList.of(
-                96,
-                20,
-                entry -> GuiButton.of("", () -> {}).withSize(0, 18).withPercentWidth(1.0F),
-                (comp, entry) -> {
-                    GuiButton btn = (GuiButton) comp;
-                    btn.setText((entry.selected ? "[x] " : "[ ] ") + entry.id);
-                    btn.setSelected(entry.selected);
-                    btn.setOnClick(() -> {
-                        NBTTagCompound data = new NBTTagCompound();
-                        data.setString("entityId", entry.id);
-                        sendAction.accept("automata:toggle_filter_entity", data);
-                        refreshSnapshot.run();
-                    });
-                }));
-        root.add(filterCard);
-
-        GuiPanel moveCard = AutomataUiTheme.makeCard("Movement & Appearance", 4);
+        GuiPanel moveCard = AutomataUiTheme.makeCard(AutomataUiTheme.tr("gui.automata.behavior.movement_title"), AutomataUiTheme.ROW_GAP);
         moveCard.add(makeSyncedToggle(
-                "Allow Break-Through",
+                AutomataUiTheme.tr("gui.automata.behavior.break_through"),
                 state.breakThroughState,
                 () -> state.getTaskConfig().isAllowBreakThrough(),
                 "automata:toggle_terrain",
                 sendAction,
                 refreshSnapshot));
         moveCard.add(makeSyncedToggle(
-                "Allow Parkour Jumps",
+                AutomataUiTheme.tr("gui.automata.behavior.parkour"),
                 state.parkourState,
                 () -> state.getTaskConfig().isAllowParkour(),
                 "automata:toggle_parkour",
                 sendAction,
                 refreshSnapshot));
         moveCard.add(makeSyncedToggle(
-                "Allow Pillar / Bridge",
+                AutomataUiTheme.tr("gui.automata.behavior.scaffolding"),
                 state.scaffoldingState,
                 () -> state.getTaskConfig().isAllowScaffolding(),
                 "automata:toggle_scaffolding",
                 sendAction,
                 refreshSnapshot));
-        moveCard.add(makeSyncedToggle(
-                "Slim Model (Alex)",
+        root.add(moveCard);
+
+        GuiPanel appearanceCard = AutomataUiTheme.makeCard(AutomataUiTheme.tr("gui.automata.behavior.appearance_title"), AutomataUiTheme.ROW_GAP);
+        this.lastSyncedSlim = Boolean.TRUE.equals(state.slimState.get());
+        appearanceCard.add(makeSyncedToggle(
+                AutomataUiTheme.tr("gui.automata.behavior.slim_model"),
                 state.slimState,
-                () -> Boolean.TRUE.equals(state.slimState.get()),
+                () -> lastSyncedSlim,
                 "automata:toggle_slim",
                 sendAction,
                 refreshSnapshot));
-
-        GuiPanel nameRow = GuiPanel.row(4)
-                .withHugContent(true)
-                .withPercentWidth(1.0F);
-        this.nameInput = nameRow.add(new GuiTextInput(0, 0, 0, 18), input -> {
-            input.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinWidth(48);
-            input.setPlaceholder(tr("gui.automata.squad.name_placeholder", "Automaton name (.name)..."));
-            input.setSubmitKey(KeyCodes.ENTER);
-            input.onEnter(() -> submitName(sendAction, refreshSnapshot));
-        });
-
-        nameRow.add(GuiButton.of(
-                tr("gui.automata.squad.apply", "Apply"),
-                () -> submitName(sendAction, refreshSnapshot)).withVariant(GuiButton.Variant.PRIMARY),
-                btn -> btn.withSize(42, 18));
-
-        nameRow.add(GuiButton.of("x", () -> nameInput.setText("")).withVariant(GuiButton.Variant.DANGER),
-                btn -> btn.withSize(18, 18));
-        moveCard.add(nameRow);
-
-        GuiPanel skinRow = GuiPanel.row(4)
-                .withHugContent(true)
-                .withPercentWidth(1.0F);
-        this.skinInput = skinRow.add(new GuiTextInput(0, 0, 0, 18), input -> {
-            input.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinWidth(48);
-            input.setPlaceholder(tr("gui.automata.squad.skin_placeholder", "Skin username..."));
-            input.setSubmitKey(KeyCodes.ENTER);
-            input.onEnter(() -> submitSkin(sendAction, refreshSnapshot));
-        });
-
-        skinRow.add(GuiButton.of(
-                tr("gui.automata.squad.apply", "Apply"),
-                () -> submitSkin(sendAction, refreshSnapshot)).withVariant(GuiButton.Variant.PRIMARY),
-                btn -> btn.withSize(42, 18));
-
-        skinRow.add(GuiButton.of("x", () -> skinInput.setText("")).withVariant(GuiButton.Variant.DANGER),
-                btn -> btn.withSize(18, 18));
-        moveCard.add(skinRow);
-        root.add(moveCard);
+        this.nameInput = addApplyInputRow(
+                appearanceCard,
+                AutomataUiTheme.tr("gui.automata.squad.name_placeholder"),
+                "name",
+                "automata:set_name",
+                sendAction,
+                refreshSnapshot);
+        this.skinInput = addApplyInputRow(
+                appearanceCard,
+                AutomataUiTheme.tr("gui.automata.squad.skin_placeholder"),
+                "skin",
+                "automata:set_skin",
+                sendAction,
+                refreshSnapshot);
+        root.add(appearanceCard);
 
         state.addSnapshotListener(this::syncFromState);
+        root.bindState(state.jobOrdinalState, ord -> {
+            filterCard.syncFromState();
+            root.requestLayout();
+        });
         syncFromState();
+    }
+
+    private GuiTextInput addApplyInputRow(
+            GuiPanel parent,
+            String placeholder,
+            String nbtKey,
+            String actionId,
+            BiConsumer<String, NBTTagCompound> sendAction,
+            Runnable refreshSnapshot) {
+        GuiPanel row = AutomataUiTheme.row(AutomataUiTheme.ROW_GAP);
+        GuiTextInput input = row.add(new GuiTextInput(0, 0, 0, AutomataUiTheme.BTN_H), field -> {
+            field.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinWidth(48);
+            field.setPlaceholder(placeholder);
+            field.setSubmitKey(KeyCodes.ENTER);
+        });
+        Runnable submit = () -> {
+            NBTTagCompound data = new NBTTagCompound();
+            data.setString(nbtKey, input.getText().trim());
+            sendAction.accept(actionId, data);
+            refreshSnapshot.run();
+        };
+        input.onEnter(submit);
+        row.add(GuiButton.of(AutomataUiTheme.tr("gui.automata.squad.apply"), submit)
+                .withVariant(GuiButton.Variant.PRIMARY), btn -> btn.withSize(42, AutomataUiTheme.BTN_H));
+        row.add(GuiButton.of("x", () -> {
+            input.setText("");
+            submit.run();
+        }).withVariant(GuiButton.Variant.DANGER).withTooltip(AutomataUiTheme.tr("gui.automata.tasks.clear")),
+                btn -> btn.withSize(AutomataUiTheme.BTN_H, AutomataUiTheme.BTN_H));
+        parent.add(row);
+        return input;
     }
 
     private GuiToggle makeSyncedToggle(
@@ -226,7 +180,7 @@ public final class BehaviorSquadTabView {
             String actionId,
             BiConsumer<String, NBTTagCompound> sendAction,
             Runnable refreshSnapshot) {
-        GuiToggle toggle = new GuiToggle(0, 0, 0, 18, label, Boolean.TRUE.equals(boundState.get()), val -> {
+        GuiToggle toggle = new GuiToggle(0, 0, 0, AutomataUiTheme.BTN_H, label, Boolean.TRUE.equals(boundState.get()), val -> {
             if (!state.isApplyingSnapshot() && val != currentVal.getAsBoolean()) {
                 sendAction.accept(actionId, null);
                 refreshSnapshot.run();
@@ -235,45 +189,6 @@ public final class BehaviorSquadTabView {
         toggle.withPercentWidth(1.0F);
         toggle.bindState(boundState);
         return toggle;
-    }
-
-    private void submitSquadChannel(BiConsumer<String, NBTTagCompound> sendAction, Runnable refreshSnapshot) {
-        NBTTagCompound data = new NBTTagCompound();
-        data.setString("channel", squadChannelInput.getText().trim());
-        sendAction.accept("automata:set_squad_channel", data);
-        refreshSnapshot.run();
-    }
-
-    private void submitName(BiConsumer<String, NBTTagCompound> sendAction, Runnable refreshSnapshot) {
-        NBTTagCompound data = new NBTTagCompound();
-        data.setString("name", nameInput.getText().trim());
-        sendAction.accept("automata:set_name", data);
-        refreshSnapshot.run();
-    }
-
-    private void submitSkin(BiConsumer<String, NBTTagCompound> sendAction, Runnable refreshSnapshot) {
-        NBTTagCompound data = new NBTTagCompound();
-        data.setString("skin", skinInput.getText().trim());
-        sendAction.accept("automata:set_skin", data);
-        refreshSnapshot.run();
-    }
-
-    private void rebuildFilterList() {
-        String query = filterSearchInput.getText().trim().toLowerCase(Locale.ROOT);
-        Set<String> active = state.getTaskConfig().getEntityFilterIds();
-        List<String> ids = new ArrayList<>();
-        for (ResourceLocation rl : EntityList.getEntityNameList()) {
-            String id = rl.toString();
-            if (query.isEmpty() || id.toLowerCase(Locale.ROOT).contains(query)) {
-                ids.add(id);
-            }
-        }
-        ids.sort(Comparator.comparing((String id) -> !active.contains(id)).thenComparing(Comparator.naturalOrder()));
-        List<EntityFilterEntry> entries = new ArrayList<>(ids.size());
-        for (String id : ids) {
-            entries.add(new EntityFilterEntry(id, active.contains(id)));
-        }
-        filterVirtualList.setItems(entries);
     }
 
     private void syncFromState() {
@@ -295,29 +210,15 @@ public final class BehaviorSquadTabView {
             skinInput.setCursorPosition(0);
             lastSyncedSkin = nextSkin;
         }
+        this.lastSyncedSlim = Boolean.TRUE.equals(state.slimState.get());
         List<SquadmateEntry> mates = state.getSquadmates();
-        squadCountLabel.setText("Nearby Squadmates: " + mates.size());
+        squadCountLabel.setText(AutomataUiTheme.tr("gui.automata.squad.nearby", mates.size()));
         squadList.setItems(mates);
-        rebuildFilterList();
-    }
-
-    private static String tr(String key, String fallback) {
-        return net.minecraft.client.resources.I18n.hasKey(key)
-                ? net.minecraft.client.resources.I18n.format(key)
-                : fallback;
+        filterCard.syncFromState();
+        root.requestLayout();
     }
 
     public GuiScrollPanel getRoot() {
         return root;
-    }
-
-    public static final class EntityFilterEntry {
-        public final String id;
-        public final boolean selected;
-
-        public EntityFilterEntry(String id, boolean selected) {
-            this.id = id;
-            this.selected = selected;
-        }
     }
 }

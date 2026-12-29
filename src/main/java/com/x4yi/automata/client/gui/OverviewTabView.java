@@ -1,4 +1,3 @@
-
 package com.x4yi.automata.client.gui;
 
 import java.util.ArrayList;
@@ -26,6 +25,15 @@ import com.x4yi.automata.gui.ContainerAutomaton;
 
 @SideOnly(Side.CLIENT)
 public final class OverviewTabView {
+
+    private static final int BAUBLES_PER_ROW = 7;
+    private static final int DRAWER_MIN_COLS = 4;
+    private static final int DRAWER_MAX_COLS = 7;
+    private static final int DRAWER_SLOT_PITCH = 19;
+    private static final int DRAWER_PAD_W = 26;
+    private static final int DRAWER_PAD_H = 36;
+    private static final int DRAWER_MIN_H = 110;
+    private static final int DRAWER_MAX_H = 256;
 
     private final GuiBaseContainer screen;
     private final ContainerAutomaton container;
@@ -56,44 +64,38 @@ public final class OverviewTabView {
         this.onDrawerChanged = onDrawerChanged;
         this.root = AutomataUiTheme.createTabScroll();
 
-        GuiPanel gearCard = AutomataUiTheme.makeCard(tr("gui.automata.overview.loadout", "Loadout & Equipment"), 4);
-        GuiPanel armorRow = GuiPanel.row(2)
-                .withHugContent(true)
-                .withAlignItems(FlexAlign.CENTER);
-        armorRow.withSize(0, 18);
-        for (int i = 0; i < 4; i++) {
+        GuiPanel gearCard = AutomataUiTheme.makeCard(AutomataUiTheme.tr("gui.automata.overview.loadout"), AutomataUiTheme.ROW_GAP);
+        GuiPanel armorRow = GuiPanel.row(2).withHugContent(true).withAlignItems(FlexAlign.CENTER);
+        armorRow.withSize(0, AutomataUiTheme.SLOT_SIZE);
+        for (int i = ContainerAutomaton.ARMOR_SLOT_START; i < ContainerAutomaton.ARMOR_SLOT_COUNT; i++) {
             armorRow.add(AutomatonGuiSlot.armor(i, container.getSlot(i), screen));
         }
         gearCard.add(armorRow);
 
-        gearCard.add(GuiLabel.of(tr("gui.automata.overview.hands_backpack", "Mainhand / Offhand / Backpack"), AutomataUiTheme.COLOR_MUTED));
-        GuiPanel handsRow = GuiPanel.row(4)
-                .withHugContent(true)
-                .withAlignItems(FlexAlign.CENTER);
-        handsRow.withSize(0, 18);
-        for (int i = 4; i <= 6; i++) {
+        gearCard.add(GuiLabel.of(AutomataUiTheme.tr("gui.automata.overview.hands_backpack"), AutomataUiTheme.COLOR_MUTED));
+        GuiPanel handsRow = GuiPanel.row(AutomataUiTheme.ROW_GAP).withHugContent(true).withAlignItems(FlexAlign.CENTER);
+        handsRow.withSize(0, AutomataUiTheme.SLOT_SIZE);
+        for (int i = ContainerAutomaton.HANDS_SLOT_START; i <= ContainerAutomaton.HANDS_SLOT_END; i++) {
             handsRow.add(AutomatonGuiSlot.handOrBackpack(i, container.getSlot(i), screen));
         }
-        this.backpackToggleBtn = handsRow.add(GuiButton.of(tr("gui.automata.overview.backpack", "Backpack"), () -> {
+        this.backpackToggleBtn = handsRow.add(GuiButton.of(AutomataUiTheme.tr("gui.automata.overview.backpack"), () -> {
             backpackOpen = !backpackOpen;
             syncBackpackUi();
-        }), btn -> btn.withSize(68, 16).withVisible(false));
+        }), btn -> btn.withSize(68, AutomataUiTheme.SMALL_BTN_H).withVisible(false));
         gearCard.add(handsRow);
         this.backpackLabel = gearCard.add(GuiLabel.of(state.getBackpackSummary(), AutomataUiTheme.COLOR_MUTED));
+
         int baubleCount = container.getBaubleSlotCount();
         if (baubleCount > 0) {
-            gearCard.add(GuiLabel.of(tr("gui.automata.overview.baubles", "Accessories (Baubles)"), AutomataUiTheme.COLOR_MUTED));
+            gearCard.add(GuiLabel.of(AutomataUiTheme.tr("gui.automata.overview.baubles"), AutomataUiTheme.COLOR_MUTED));
             int baubleStart = container.getBaubleSlotStart();
-            for (int start = 0; start < baubleCount; start += 7) {
-                GuiPanel baublesRow = GuiPanel.row(2)
-                        .withHugContent(true)
-                        .withAlignItems(FlexAlign.CENTER);
-                baublesRow.withSize(0, 18);
-                int end = Math.min(baubleCount, start + 7);
+            for (int start = 0; start < baubleCount; start += BAUBLES_PER_ROW) {
+                GuiPanel baublesRow = GuiPanel.row(2).withHugContent(true).withAlignItems(FlexAlign.CENTER);
+                baublesRow.withSize(0, AutomataUiTheme.SLOT_SIZE);
+                int end = Math.min(baubleCount, start + BAUBLES_PER_ROW);
                 for (int i = start; i < end; i++) {
-                    String typeName = com.x4yi.automata.compat.BaublesCompat.getSlotTypeName(i);
                     baublesRow.add(AutomatonGuiSlot.bauble(
-                            typeName,
+                            container.getBaubleSlotTypeName(i),
                             container.getSlot(baubleStart + i),
                             screen));
                 }
@@ -106,23 +108,33 @@ public final class OverviewTabView {
                 .withHugContent(false)
                 .withFlexDirection(FlexDirection.VERTICAL)
                 .withAlignItems(FlexAlign.STRETCH)
-                .withGap(4)
+                .withGap(AutomataUiTheme.ROW_GAP)
                 .withPadding(8)
                 .withBackgroundColor(AutomataUiTheme.COLOR_BG)
                 .withBorder(1, AutomataUiTheme.COLOR_BORDER)
                 .withCornerRadius(6);
-        this.backpackDrawer.withFlexShrink(1.0F).withMinWidth(4 * 19 + 26).withVisible(false);
-        this.backpackSideTitle = this.backpackDrawer.add(GuiLabel.of(tr("gui.automata.overview.backpack", "Backpack"), AutomataUiTheme.COLOR_TEXT));
+        this.backpackDrawer.withFlexShrink(1.0F)
+                .withMinWidth(DRAWER_MIN_COLS * DRAWER_SLOT_PITCH + DRAWER_PAD_W)
+                .withVisible(false);
+        this.backpackSideTitle = this.backpackDrawer.add(
+                GuiLabel.of(AutomataUiTheme.tr("gui.automata.overview.backpack"), AutomataUiTheme.COLOR_TEXT));
         this.backpackGrid = this.backpackDrawer.add(GuiGridPanel.slotGrid(180, 1).withAutoColumns());
         this.backpackGrid.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinHeight(40);
 
-        GuiPanel storageCard = AutomataUiTheme.makeCard(tr("gui.automata.overview.bot_hotbar", "Bot Hotbar (9)"), 4);
-        addSlotGrid(screen, container, storageCard, 7, 1, 9);
-        storageCard.add(GuiLabel.of(tr("gui.automata.overview.bot_storage", "Bot Storage (18)"), AutomataUiTheme.COLOR_MUTED));
-        addSlotGrid(screen, container, storageCard, 16, 2, 9);
-        storageCard.add(GuiLabel.of(tr("gui.automata.overview.player_inventory", "Player Inventory"), AutomataUiTheme.COLOR_MUTED));
-        addSlotGrid(screen, container, storageCard, 34, 3, 9);
-        addSlotGrid(screen, container, storageCard, 61, 1, 9);
+        GuiPanel storageCard = AutomataUiTheme.makeCard(
+                AutomataUiTheme.tr("gui.automata.overview.bot_hotbar", ContainerAutomaton.BOT_HOTBAR_COUNT),
+                AutomataUiTheme.ROW_GAP);
+        addSlotGrid(screen, container, storageCard, ContainerAutomaton.BOT_HOTBAR_START, 1, ContainerAutomaton.INVENTORY_GRID_COLS);
+        storageCard.add(GuiLabel.of(
+                AutomataUiTheme.tr("gui.automata.overview.bot_storage", ContainerAutomaton.BOT_STORAGE_COUNT),
+                AutomataUiTheme.COLOR_MUTED));
+        addSlotGrid(screen, container, storageCard, ContainerAutomaton.BOT_STORAGE_START,
+                ContainerAutomaton.BOT_STORAGE_ROWS, ContainerAutomaton.INVENTORY_GRID_COLS);
+        storageCard.add(GuiLabel.of(AutomataUiTheme.tr("gui.automata.overview.player_inventory"), AutomataUiTheme.COLOR_MUTED));
+        addSlotGrid(screen, container, storageCard, ContainerAutomaton.PLAYER_INV_START,
+                ContainerAutomaton.PLAYER_INV_ROWS, ContainerAutomaton.INVENTORY_GRID_COLS);
+        addSlotGrid(screen, container, storageCard, ContainerAutomaton.PLAYER_HOTBAR_START,
+                1, ContainerAutomaton.INVENTORY_GRID_COLS);
         root.add(storageCard);
 
         state.addSnapshotListener(() -> {
@@ -133,14 +145,14 @@ public final class OverviewTabView {
     }
 
     public void pollLiveBackpackSlot() {
-        ItemStack equipped = container.getSlot(6).getStack();
+        ItemStack equipped = container.getSlot(ContainerAutomaton.BACKPACK_SLOT_INDEX).getStack();
         if (!ItemStack.areItemStacksEqual(lastObservedBackpack, equipped)) {
             syncBackpackUi();
         }
     }
 
     public void syncBackpackUi() {
-        ItemStack equipped = container.getSlot(6).getStack();
+        ItemStack equipped = container.getSlot(ContainerAutomaton.BACKPACK_SLOT_INDEX).getStack();
         lastObservedBackpack = equipped.isEmpty() ? ItemStack.EMPTY : equipped.copy();
         boolean hasBackpack = container.getMaxBackpackSlots() > 0
                 && !equipped.isEmpty()
@@ -159,14 +171,14 @@ public final class OverviewTabView {
         int[] dims = UsefulBackpacksCompat.getBackpackDimensions(equipped);
         int cols = Math.max(1, dims[0]);
         int totalSlots = Math.min(container.getMaxBackpackSlots(), Math.max(1, dims[2]));
-        backpackSideTitle.setText("Backpack (" + totalSlots + ")");
+        backpackSideTitle.setText(AutomataUiTheme.tr("gui.automata.overview.backpack_count", totalSlots));
         if (totalSlots != renderedSlots) {
             rebuildBackpackGrid(totalSlots);
         }
-        int cappedCols = Math.min(7, Math.max(4, cols));
-        int desiredW = cappedCols * 19 + 26;
+        int cappedCols = Math.min(DRAWER_MAX_COLS, Math.max(DRAWER_MIN_COLS, cols));
+        int desiredW = cappedCols * DRAWER_SLOT_PITCH + DRAWER_PAD_W;
         int neededRows = (totalSlots + cappedCols - 1) / cappedCols;
-        int desiredH = Math.min(256, Math.max(110, neededRows * 19 + 36));
+        int desiredH = Math.min(DRAWER_MAX_H, Math.max(DRAWER_MIN_H, neededRows * DRAWER_SLOT_PITCH + DRAWER_PAD_H));
         backpackDrawer.setWidth(desiredW);
         backpackDrawer.setHeight(desiredH);
         backpackDrawer.setVisible(true);
@@ -183,7 +195,8 @@ public final class OverviewTabView {
         backpackGrid.layoutGrid();
         int shownCols = backpackGrid.getComputedColumns();
         int shownRows = (Math.max(1, renderedSlots) + shownCols - 1) / shownCols;
-        backpackSideTitle.setText("Backpack " + shownCols + "x" + shownRows + " (" + renderedSlots + ")");
+        backpackSideTitle.setText(AutomataUiTheme.tr(
+                "gui.automata.overview.backpack_grid", shownCols, shownRows, renderedSlots));
     }
 
     private void rebuildBackpackGrid(int totalSlots) {
@@ -216,16 +229,11 @@ public final class OverviewTabView {
     }
 
     private static void addSlotGrid(
-            GuiBaseContainer screen,
-            ContainerAutomaton container,
-            GuiPanel parent,
-            int startIdx,
-            int rows,
-            int cols) {
+            GuiBaseContainer screen, ContainerAutomaton container, GuiPanel parent, int startIdx, int rows, int cols) {
         GuiPanel grid = GuiPanel.column(1).withHugContent(true);
         for (int r = 0; r < rows; r++) {
             GuiPanel row = GuiPanel.row(1).withHugContent(true);
-            row.withSize(0, 18);
+            row.withSize(0, AutomataUiTheme.SLOT_SIZE);
             for (int c = 0; c < cols; c++) {
                 row.add(GuiSlot.of(container.getSlot(startIdx + r * cols + c), screen));
             }
@@ -236,11 +244,5 @@ public final class OverviewTabView {
 
     public GuiScrollPanel getRoot() {
         return root;
-    }
-
-    private static String tr(String key, String fallback) {
-        return net.minecraft.client.resources.I18n.hasKey(key)
-                ? net.minecraft.client.resources.I18n.format(key)
-                : fallback;
     }
 }

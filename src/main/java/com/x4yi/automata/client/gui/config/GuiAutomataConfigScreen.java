@@ -174,7 +174,7 @@ public class GuiAutomataConfigScreen extends GuiBaseScreen {
             int borderColor = isSelected ? AutomataUiTheme.COLOR_ACCENT : AutomataUiTheme.COLOR_BORDER;
             int bgColor = isSelected ? AutomataUiTheme.COLOR_CARD : AutomataUiTheme.COLOR_TRACK;
 
-            masterList.add(new MarqueeButton(approxColPx, 18, prefix + entry.getName(), textColor, bgColor, borderColor, () -> {
+            masterList.add(new ConfigMarqueeWidgets.MarqueeButton(approxColPx, 18, prefix + entry.getName(), textColor, bgColor, borderColor, () -> {
                 selectedEntry = entry;
                 rebuildMasterList();
                 rebuildDetailPanel();
@@ -182,6 +182,13 @@ public class GuiAutomataConfigScreen extends GuiBaseScreen {
         }
         if (!selectedVisible && firstVisible != null) {
             selectedEntry = firstVisible;
+            rebuildMasterList();
+            rebuildDetailPanel();
+            return;
+        }
+        if (!selectedVisible) {
+            selectedEntry = null;
+            rebuildDetailPanel();
         }
         masterList.requestLayout();
         masterScroll.requestLayout();
@@ -207,7 +214,7 @@ public class GuiAutomataConfigScreen extends GuiBaseScreen {
                 .withPercentWidth(1.0F)
                 .withAlignItems(FlexAlign.CENTER));
         titleRow.withSize(0, 20);
-        titleRow.add(new MarqueeLabel(0, 14, entry.getName(), AutomataUiTheme.COLOR_TEXT),
+        titleRow.add(new ConfigMarqueeWidgets.MarqueeLabel(0, 14, entry.getName(), AutomataUiTheme.COLOR_TEXT),
                 lbl -> lbl.withFlex(1.0F, 1.0F).withMinWidth(40));
         titleRow.add(GuiButton.of(tr("gui.automata.config.reset", "Reset"), () -> {
             entry.resetToDefault();
@@ -233,9 +240,12 @@ public class GuiAutomataConfigScreen extends GuiBaseScreen {
         controlBox.withSize(0, entry.isList() ? 104 : 30);
 
         if (entry.isList()) {
-            addListEditor(controlBox, entry);
+            ConfigControlBuilder.addListEditor(controlBox, entry, () -> {
+                rebuildMasterList();
+                rebuildDetailPanel();
+            });
         } else {
-            addScalarControl(controlBox, entry, statusLabel);
+            ConfigControlBuilder.addScalarControl(controlBox, entry, statusLabel, this::updateStatusLabel);
         }
 
         String comment = entry.getComment();
@@ -262,116 +272,6 @@ public class GuiAutomataConfigScreen extends GuiBaseScreen {
         statusLabel.setColor(entry.isDefaultValue() ? AutomataUiTheme.COLOR_MUTED : AutomataUiTheme.COLOR_AMBER);
     }
 
-    private void addScalarControl(GuiPanel row, ConfigEntryModel entry, GuiLabel statusLabel) {
-        IConfigElement element = entry.getElement();
-        ConfigGuiType type = entry.getType();
-        if (type == ConfigGuiType.BOOLEAN) {
-            State<Boolean> state = new State<>((Boolean) entry.getDraftValue());
-            row.add(GuiLabel.of(tr("gui.automata.config.enabled", "Enabled:"), AutomataUiTheme.COLOR_MUTED));
-            row.add(GuiPanel.spacer());
-            GuiToggle toggle = row.add(new GuiToggle(0, 0, 52, 18, "", state));
-            toggle.bindState(state, val -> {
-                entry.setDraftValue(val);
-                updateStatusLabel(statusLabel, entry);
-            });
-            return;
-        }
-        if (type == ConfigGuiType.INTEGER) {
-            int min = element.getMinValue() != null ? Integer.parseInt(element.getMinValue().toString()) : 0;
-            int max = element.getMaxValue() != null ? Integer.parseInt(element.getMaxValue().toString()) : 2000;
-            State<Integer> state = new State<>((Integer) entry.getDraftValue());
-            GuiLabel valLabel = GuiLabel.of(String.valueOf(state.get()), AutomataUiTheme.COLOR_ACCENT);
-            GuiSliderInt slider = row.add(GuiSliderInt.of(state, min, max, 1),
-                    s -> s.withPercentWidth(-1.0F).withSize(0, 16).withFlex(1.0F, 1.0F).withMinWidth(40));
-            slider.bindState(state, val -> {
-                if (val != null) {
-                    entry.setDraftValue(val);
-                    valLabel.setText(String.valueOf(val));
-                    updateStatusLabel(statusLabel, entry);
-                }
-            });
-            row.add(valLabel);
-            return;
-        }
-        if (type == ConfigGuiType.DOUBLE) {
-            double min = element.getMinValue() != null ? Double.parseDouble(element.getMinValue().toString()) : 0.0D;
-            double max = element.getMaxValue() != null ? Double.parseDouble(element.getMaxValue().toString()) : 2.0D;
-            State<Double> state = new State<>((Double) entry.getDraftValue());
-            GuiLabel valLabel = GuiLabel.of(String.format(Locale.ROOT, "%.2f", state.get()), AutomataUiTheme.COLOR_ACCENT);
-            GuiSliderDouble slider = row.add(GuiSliderDouble.of(state, min, max, 0.01D),
-                    s -> s.withPercentWidth(-1.0F).withSize(0, 16).withFlex(1.0F, 1.0F).withMinWidth(40));
-            slider.bindState(state, val -> {
-                if (val != null) {
-                    entry.setDraftValue(val);
-                    valLabel.setText(String.format(Locale.ROOT, "%.2f", val));
-                    updateStatusLabel(statusLabel, entry);
-                }
-            });
-            row.add(valLabel);
-            return;
-        }
-        String[] valid = element.getValidValues();
-        if (valid != null && valid.length > 0) {
-            State<String> state = new State<>(String.valueOf(entry.getDraftValue()));
-            GuiDropdown<String> dropdown = row.add(GuiDropdown.of(state, Arrays.asList(valid)),
-                    dd -> dd.withSize(140, 18).withPercentWidth(1.0F));
-            dropdown.bindState(state, val -> {
-                entry.setDraftValue(val);
-                updateStatusLabel(statusLabel, entry);
-            });
-            return;
-        }
-        State<String> state = new State<>(String.valueOf(entry.getDraftValue()));
-        row.add(GuiTextInput.of(state), input -> {
-            input.withSize(140, 18).withPercentWidth(1.0F);
-            input.setOnTextChanged(val -> {
-                entry.setDraftValue(val);
-                updateStatusLabel(statusLabel, entry);
-            });
-        });
-    }
-
-    @SuppressWarnings("unchecked")
-    private void addListEditor(GuiPanel container, ConfigEntryModel entry) {
-        List<String> list = (List<String>) entry.getDraftValue();
-        State<String> newItemState = new State<>("");
-        GuiPanel addRow = container.add(GuiPanel.row(4)
-                .withHugContent(false)
-                .withPercentWidth(1.0F)
-                .withAlignItems(FlexAlign.CENTER));
-        addRow.withSize(0, 18);
-
-        addRow.add(GuiTextInput.of(newItemState), input -> input.withPercentWidth(-1.0F).withSize(0, 16).withFlex(1.0F, 1.0F).withMinWidth(40));
-        addRow.add(GuiButton.of("+", () -> {
-            String candidate = newItemState.get().trim();
-            if (!candidate.isEmpty() && !list.contains(candidate)) {
-                list.add(candidate);
-                newItemState.set("");
-                rebuildMasterList();
-                rebuildDetailPanel();
-            }
-        }), btn -> btn.withSize(24, 16));
-
-        GuiScrollPanel itemsScroll = container.add(GuiScrollPanel.vertical(68, 2).withContentPadding(2));
-        itemsScroll.withPercentWidth(-1.0F).withFlex(1.0F, 1.0F).withMinHeight(40);
-        GuiPanel itemsCol = itemsScroll.add(GuiPanel.column(2).withHugContent(true).withPercentWidth(1.0F));
-        for (int i = 0; i < list.size(); i++) {
-            int idx = i;
-            GuiPanel itemRow = itemsCol.add(GuiPanel.row(4)
-                    .withHugContent(false)
-                    .withPercentWidth(1.0F)
-                    .withAlignItems(FlexAlign.CENTER));
-            itemRow.withSize(0, 16);
-            itemRow.add(new MarqueeLabel(0, 14, "• " + list.get(i), AutomataUiTheme.COLOR_MUTED),
-                    lbl -> lbl.withFlex(1.0F, 1.0F).withMinWidth(40));
-            itemRow.add(GuiButton.of("x", () -> {
-                list.remove(idx);
-                rebuildMasterList();
-                rebuildDetailPanel();
-            }), btn -> btn.withSize(18, 14));
-        }
-    }
-
     private void saveAndClose() {
         for (ConfigEntryModel entry : entries) {
             entry.applyToElement();
@@ -383,122 +283,6 @@ public class GuiAutomataConfigScreen extends GuiBaseScreen {
     }
 
     static float computeMarqueeOffset(int textWidth, int availableWidth, float elapsedSeconds) {
-        if (textWidth <= availableWidth || availableWidth <= 0) {
-            return 0.0F;
-        }
-        float overflow = (float) (textWidth - availableWidth);
-        float pause = 1.0F;
-        float speedPxPerSec = 26.0F;
-        float scrollTime = overflow / speedPxPerSec;
-        float cycle = pause + scrollTime + pause + scrollTime;
-        float t = elapsedSeconds % cycle;
-        if (t < pause) {
-            return 0.0F;
-        }
-        t -= pause;
-        if (t < scrollTime) {
-            return (t / scrollTime) * overflow;
-        }
-        t -= scrollTime;
-        if (t < pause) {
-            return overflow;
-        }
-        t -= pause;
-        return overflow * (1.0F - (t / scrollTime));
-    }
-
-    private static void drawClippedMarqueeText(
-            IGraphics gfx,
-            String text,
-            int boxX,
-            int boxY,
-            int boxW,
-            int boxH,
-            int textY,
-            int color,
-            float elapsedSeconds) {
-        int textW = gfx.getStringWidth(text);
-        int pad = 4;
-        int availW = Math.max(8, boxW - pad * 2);
-        float offset = computeMarqueeOffset(textW, availW, elapsedSeconds);
-
-        gfx.pushClip(boxX + pad, boxY, Math.max(1, availW), Math.max(1, boxH));
-        try {
-            gfx.drawString(text, (boxX + pad) - offset, textY, color, true);
-        } finally {
-            gfx.popClip();
-        }
-    }
-
-    private static final class MarqueeLabel extends GuiComponent {
-        private final String text;
-        private final int color;
-        private float elapsed = 0.0F;
-
-        MarqueeLabel(int width, int height, String text, int color) {
-            super(0, 0, width, height);
-            this.text = text;
-            this.color = color;
-        }
-
-        @Override
-        public void update(float deltaTime) {
-            super.update(deltaTime);
-            this.elapsed += Math.max(0.001F, Math.min(0.05F, deltaTime));
-        }
-
-        @Override
-        protected void renderSelf(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
-            int absX = getAbsoluteX();
-            int absY = getAbsoluteY();
-            drawClippedMarqueeText(gfx, text, absX, absY, width, height, absY + Math.max(0, (height - 8) / 2), color, elapsed);
-        }
-    }
-
-    private static final class MarqueeButton extends GuiComponent {
-        private final String text;
-        private final int textColor;
-        private final int bgColor;
-        private final int borderColor;
-        private final Runnable onClick;
-        private float elapsed = 0.0F;
-
-        MarqueeButton(int width, int height, String text, int textColor, int bgColor, int borderColor, Runnable onClick) {
-            super(0, 0, width, height);
-            this.text = text;
-            this.textColor = textColor;
-            this.bgColor = bgColor;
-            this.borderColor = borderColor;
-            this.onClick = onClick;
-        }
-
-        @Override
-        public void update(float deltaTime) {
-            super.update(deltaTime);
-            this.elapsed += Math.max(0.001F, Math.min(0.05F, deltaTime));
-        }
-
-        @Override
-        protected void renderSelf(IGraphics gfx, int mouseX, int mouseY, float partialTicks) {
-            int absX = getAbsoluteX();
-            int absY = getAbsoluteY();
-            boolean hovered = isMouseOver(mouseX, mouseY);
-            int bg = hovered ? AutomataUiTheme.COLOR_CARD : bgColor;
-            int border = hovered ? AutomataUiTheme.COLOR_ACCENT : borderColor;
-            gfx.drawRoundedRect(absX, absY, width, height, 3, bg);
-            gfx.drawRoundedBorder(absX, absY, width, height, 3, 1, border);
-            drawClippedMarqueeText(gfx, text, absX, absY, width, height, absY + Math.max(0, (height - 8) / 2), textColor, elapsed);
-        }
-
-        @Override
-        public boolean onMouseClick(int mouseX, int mouseY, int button) {
-            if (button == 0 && isMouseOver(mouseX, mouseY)) {
-                if (onClick != null) {
-                    onClick.run();
-                }
-                return true;
-            }
-            return false;
-        }
+        return ConfigMarqueeWidgets.computeMarqueeOffset(textWidth, availableWidth, elapsedSeconds);
     }
 }
