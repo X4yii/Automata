@@ -64,6 +64,42 @@ public record PathfindingSettings(
                 enabled);
     }
 
+    public PathfindingSettings naturalOnly() {
+        return new PathfindingSettings(
+                false,
+                allowSprintJump,
+                false,
+                maxExpandedNodes,
+                maxFallDistance,
+                0,
+                maxDurationNanos,
+                allowWingFlight);
+    }
+
+    public PathfindingSettings withTerrainModification(boolean breakThrough, boolean scaffolding) {
+        return new PathfindingSettings(
+                breakThrough,
+                allowSprintJump,
+                scaffolding,
+                maxExpandedNodes,
+                maxFallDistance,
+                scaffolding ? availableScaffoldBlocks : 0,
+                maxDurationNanos,
+                allowWingFlight);
+    }
+
+    public PathfindingSettings withoutParkour() {
+        return new PathfindingSettings(
+                allowBreakThrough,
+                false,
+                allowScaffolding,
+                maxExpandedNodes,
+                maxFallDistance,
+                availableScaffoldBlocks,
+                maxDurationNanos,
+                allowWingFlight);
+    }
+
     public static PathfindingSettings defaults(boolean allowBreakThrough, boolean allowScaffolding) {
         return new PathfindingSettings(
                 allowBreakThrough,

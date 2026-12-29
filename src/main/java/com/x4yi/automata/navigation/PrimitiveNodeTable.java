@@ -48,6 +48,14 @@ public final class PrimitiveNodeTable {
         size = 0;
     }
 
+    public void shrinkIfLarger(int maxCapacity, int targetExpectedCapacity) {
+        if (keys.length > maxCapacity) {
+            int cap = nextPowerOfTwo(Math.max(64, targetExpectedCapacity * 2));
+            allocate(cap);
+            generation = GEN_STEP;
+        }
+    }
+
     public int findSlot(long key) {
         int slot = mix64(key) & mask;
         int gen = generation;

@@ -19,6 +19,15 @@ public final class PrimitiveMinHeap {
         size = 0;
     }
 
+    public void shrinkIfLarger(int maxCapacity, int targetCapacity) {
+        if (keys.length > maxCapacity) {
+            int cap = Math.max(16, targetCapacity);
+            this.keys = new long[cap];
+            this.priorities = new float[cap];
+            this.size = 0;
+        }
+    }
+
     public boolean isEmpty() {
         return size == 0;
     }

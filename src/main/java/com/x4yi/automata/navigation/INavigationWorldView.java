@@ -16,7 +16,11 @@ public interface INavigationWorldView {
 
     default boolean isSolidSupport(int x, int y, int z) {
         byte cell = getCellType(x, y, z);
-        return cell == BlockCellType.SOLID || cell == BlockCellType.UNBREAKABLE;
+        return cell == BlockCellType.SOLID || cell == BlockCellType.UNBREAKABLE || cell == BlockCellType.LOW_SOLID;
+    }
+
+    default boolean isLowSolid(int x, int y, int z) {
+        return getCellType(x, y, z) == BlockCellType.LOW_SOLID;
     }
 
     default boolean isHazard(int x, int y, int z) {
