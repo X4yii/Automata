@@ -18,12 +18,14 @@ class WorldCacheManagerTest {
         assertEquals(BlockCellType.AIR, WorldCacheManager.classifyCollisionBox(null));
         assertEquals(BlockCellType.AIR, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.0625D, 1.0D)));
         assertEquals(BlockCellType.AIR, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.125D, 1.0D)));
-        assertEquals(BlockCellType.AIR, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.25D, 1.0D)));
+        assertEquals(BlockCellType.AIR, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.1875D, 1.0D)));
     }
 
     @Test
     void classifiesThickLayersAndTallObstaclesAppropriately() {
-        assertEquals(BlockCellType.SOLID, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.375D, 1.0D)));
+        assertEquals(BlockCellType.LOW_SOLID, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.25D, 1.0D)));
+        assertEquals(BlockCellType.LOW_SOLID, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.5D, 1.0D)));
+        assertEquals(BlockCellType.SOLID, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 0.75D, 1.0D)));
         assertEquals(BlockCellType.SOLID, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 1.0D, 1.0D)));
         assertEquals(BlockCellType.TALL_OBSTACLE, WorldCacheManager.classifyCollisionBox(new AxisAlignedBB(0.0D, 0.0D, 0.0D, 1.0D, 1.5D, 1.0D)));
     }
@@ -39,7 +41,7 @@ class WorldCacheManagerTest {
 
     @Test
     void dimensionSectionCacheEvictsLruAndIsolatesSnapshots() {
-        WorldCacheManager.DimensionSectionCache cache = new WorldCacheManager.DimensionSectionCache(2);
+        DimensionSectionCache cache = new DimensionSectionCache(2);
         byte[] a = new byte[] {1};
         byte[] b = new byte[] {2};
         byte[] c = new byte[] {3};
@@ -56,6 +58,27 @@ class WorldCacheManagerTest {
         cache.remove(10L);
         assertEquals(2, snapshot.size());
         assertNotNull(snapshot.get(10L));
+    }
+
+    @Test
+    void dimensionSectionCacheUpdateCellPreservesSnapshotImmutability() {
+        DimensionSectionCache cache = new DimensionSectionCache(8);
+        byte[] section = new byte[4096];
+        section[0] = BlockCellType.AIR;
+        section[1] = BlockCellType.SOLID;
+        cache.put(42L, section, 10L);
+
+        cache.updateCell(42L, 0, BlockCellType.SOLID);
+        assertEquals(BlockCellType.SOLID, section[0]);
+
+        Map<Long, byte[]> snap = cache.snapshotCopy();
+        byte[] snapCells = snap.get(42L);
+        assertNotNull(snapCells);
+        assertEquals(BlockCellType.SOLID, snapCells[0]);
+
+        cache.updateCell(42L, 0, BlockCellType.AIR);
+        assertEquals(BlockCellType.SOLID, snapCells[0]);
+        assertEquals(BlockCellType.AIR, cache.getCells(42L)[0]);
     }
 }
 

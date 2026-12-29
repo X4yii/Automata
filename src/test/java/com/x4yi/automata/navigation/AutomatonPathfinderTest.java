@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -735,6 +736,61 @@ class AutomatonPathfinderTest {
             }
         }
         assertTrue(usedFly, "Long-distance wing pathfinding should prefer FLY over walking");
+    }
+
+    @Test
+    void refusesJumpingFromLowSolidToFullBlockAndUsesBackExit() {
+        SyntheticWorld world = new SyntheticWorld();
+        world.fillFloor(0, 6, 63, 0, 4, BlockCellType.SOLID);
+        world.set(3, 63, 2, BlockCellType.LOW_SOLID);
+        for (int z = 0; z <= 4; z++) {
+            world.set(4, 64, z, BlockCellType.SOLID);
+            world.set(5, 64, z, BlockCellType.SOLID);
+        }
+        world.set(2, 63, 2, BlockCellType.SOLID);
+        world.set(4, 64, 0, BlockCellType.LOW_SOLID);
+
+        PathfindingSettings settings = PathfindingSettings.defaults(true, false);
+        PathResult result = AutomatonPathfinder.findPath(world, 3, 64, 2, 5, 65, 2, settings, null);
+
+        assertTrue(result.isComplete());
+        for (int i = 1; i < result.length(); i++) {
+            long prev = result.getStep(i - 1);
+            long curr = result.getStep(i);
+            boolean jumpedFromLowToFull = PackedPos.unpackX(prev) == 3
+                    && PackedPos.unpackY(prev) == 64
+                    && PackedPos.unpackZ(prev) == 2
+                    && PackedPos.unpackX(curr) == 4
+                    && PackedPos.unpackY(curr) == 65
+                    && PackedPos.unpackZ(curr) == 2;
+            assertFalse(jumpedFromLowToFull, "Must not jump from LOW_SOLID directly onto full SOLID +1Y block");
+        }
+    }
+
+    @Test
+    void allowsSteppingFromLowSolidToLowSolidAtPlusOneY() {
+        SyntheticWorld world = new SyntheticWorld();
+        world.set(1, 63, 1, BlockCellType.LOW_SOLID);
+        world.set(2, 64, 1, BlockCellType.LOW_SOLID);
+
+        PathfindingSettings settings = PathfindingSettings.defaults(false, false);
+        PathResult result = AutomatonPathfinder.findPath(world, 1, 64, 1, 2, 65, 1, settings, null);
+
+        assertTrue(result.isComplete());
+        assertEquals(PackedPos.pack(2, 65, 1), result.getStep(result.length() - 1));
+    }
+
+    @Test
+    void wingFlightRoutesAroundAerialPlatformOverheadToLandOnTop() {
+        SyntheticWorld world = new SyntheticWorld();
+        world.fillFloor(-4, 4, 63, -4, 4, BlockCellType.SOLID);
+        world.fillFloor(-1, 1, 70, -1, 1, BlockCellType.SOLID);
+
+        PathfindingSettings wingSettings = PathfindingSettings.defaults(false, false).withWingFlight(true);
+        PathResult result = AutomatonPathfinder.findPath(world, 0, 68, 0, 0, 71, 0, wingSettings, null);
+
+        assertTrue(result.isComplete(), "Wings bot underneath an aerial platform must fly around and land on top");
+        assertEquals(PackedPos.pack(0, 71, 0), result.getStep(result.length() - 1));
     }
 
     private static final class SyntheticWorld implements INavigationWorldView {

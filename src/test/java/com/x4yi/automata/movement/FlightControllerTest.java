@@ -45,8 +45,8 @@ class FlightControllerTest {
         controller.commandFlight(100L, true, 1.0F);
         assertTrue(controller.isFlying());
         assertTrue(controller.isGlideDescentArmed());
-        assertFalse(controller.isFlightTimedOut(112L));
-        assertTrue(controller.isFlightTimedOut(116L));
+        assertFalse(controller.isFlightTimedOut(100L + FlightController.FLIGHT_COMMAND_TIMEOUT_TICKS - 1L));
+        assertTrue(controller.isFlightTimedOut(100L + FlightController.FLIGHT_COMMAND_TIMEOUT_TICKS + 1L));
 
         NBTTagCompound tag = new NBTTagCompound();
         controller.writeToNBT(tag);

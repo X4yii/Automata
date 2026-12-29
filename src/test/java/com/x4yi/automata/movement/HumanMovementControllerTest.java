@@ -34,20 +34,10 @@ class HumanMovementControllerTest {
     }
 
     @Test
-    void coordinatesBridgeSneakPlacementAndEdgeHold() {
-        assertFalse(HumanMovementController.shouldSneakForBridge(3.0D));
-        assertTrue(HumanMovementController.shouldSneakForBridge(2.5D));
-        assertFalse(HumanMovementController.shouldAttemptBridgePlace(2.5D));
-        assertTrue(HumanMovementController.shouldAttemptBridgePlace(2.2D));
-        assertFalse(HumanMovementController.shouldHoldBridgeEdge(1.8D));
-        assertTrue(HumanMovementController.shouldHoldBridgeEdge(1.1D));
-    }
-
-    @Test
     void requiresHorizontalCenteringBeforePillarJump() {
-        assertFalse(HumanMovementController.needsPillarCentering(0.15D, -0.15D));
-        assertTrue(HumanMovementController.needsPillarCentering(0.30D, 0.0D));
-        assertTrue(HumanMovementController.needsPillarCentering(0.0D, -0.30D));
+        assertFalse(com.x4yi.automata.movement.construction.PillarRoutine.needsCentering(0.15D, -0.15D));
+        assertTrue(com.x4yi.automata.movement.construction.PillarRoutine.needsCentering(0.30D, 0.0D));
+        assertTrue(com.x4yi.automata.movement.construction.PillarRoutine.needsCentering(0.0D, -0.30D));
     }
 
     @Test

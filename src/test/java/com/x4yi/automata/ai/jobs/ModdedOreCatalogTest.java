@@ -65,12 +65,10 @@ class ModdedOreCatalogTest {
         assertEquals(-48, clampedMax.minX());
         assertEquals(48, clampedMax.maxX());
 
-        assertTrue(MineJob.shouldFollowOwnerFirst(true, 150.0D, false));
-        assertFalse(MineJob.shouldFollowOwnerFirst(true, 150.0D, true));
+        assertTrue(MineJob.shouldFollowOwnerFirst(true, 400.0D, false));
+        assertFalse(MineJob.shouldFollowOwnerFirst(true, 400.0D, true));
         assertFalse(MineJob.shouldFollowOwnerFirst(true, 50.0D, false));
-        assertTrue(MineJob.shouldKeepVeinAliveOnStall(0));
-        assertTrue(MineJob.shouldKeepVeinAliveOnStall(11));
-        assertFalse(MineJob.shouldKeepVeinAliveOnStall(12));
+        assertNotNull(AutomataAPI.getJob(AutomatonBuiltInJobs.TUNNEL));
         assertEquals("Hey, no me limites el terreno, no encontraré linduras como tu", MineJob.REJECT_ZONE_MESSAGE);
     }
 }

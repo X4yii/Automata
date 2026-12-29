@@ -20,16 +20,47 @@ class SquadBlackboardTest {
         SquadBlackboard board = new SquadBlackboard();
         BlockPos pos = new BlockPos(10, 65, -4);
 
-        assertTrue(board.tryReserveBlock(1, pos, 100L, 20L));
-        assertFalse(board.tryReserveBlock(2, pos, 110L, 20L));
-        assertTrue(board.isReservedByOther(2, pos, 110L));
-        assertFalse(board.isReservedByOther(1, pos, 110L));
+        assertTrue(board.tryReserveBlock(1, pos, 16.0D, false, false, 100L, 20L));
+        assertFalse(board.tryReserveBlock(2, pos, 16.0D, false, false, 110L, 20L));
+        assertTrue(board.isReservedByOther(2, pos, 16.0D, false, 110L));
+        assertFalse(board.isReservedByOther(1, pos, 16.0D, false, 110L));
 
-        assertTrue(board.tryReserveBlock(2, pos, 125L, 20L));
-        assertFalse(board.isReservedByOther(2, pos, 125L));
+        assertTrue(board.tryReserveBlock(2, pos, 16.0D, false, false, 125L, 20L));
+        assertFalse(board.isReservedByOther(2, pos, 16.0D, false, 125L));
 
         board.releaseBlock(2, pos);
-        assertFalse(board.isReservedByOther(1, pos, 126L));
+        assertFalse(board.isReservedByOther(1, pos, 16.0D, false, 126L));
+    }
+
+    @Test
+    void blockReservationTakeoverIsStrictlyAsymmetricAndProtectsActiveBreaking() {
+        SquadBlackboard board = new SquadBlackboard();
+        BlockPos pos = new BlockPos(20, 70, 20);
+
+        assertTrue(board.tryReserveBlock(1, pos, 256.0D, false, false, 100L, 50L));
+        assertTrue(board.isReservedByOther(2, pos, 14.0D, false, 101L) == false);
+        assertTrue(board.tryReserveBlock(2, pos, 14.0D, false, true, 101L, 50L));
+
+        assertFalse(board.tryReserveBlock(3, pos, 10.0D, false, false, 102L, 50L));
+        assertFalse(board.tryReserveBlock(3, pos, 4.0D, false, true, 102L, 50L));
+
+        assertTrue(board.tryReserveBlock(2, pos, 4.0D, true, true, 103L, 80L));
+        assertFalse(board.tryReserveBlock(4, pos, 0.25D, false, true, 104L, 50L));
+        assertTrue(board.isReservedByOther(4, pos, 0.25D, true, 104L));
+
+        SquadBlackboard.BlockReservation holder = new SquadBlackboard.BlockReservation(1, 200L, 100.0D, false);
+        assertFalse(BlockReservationStore.canTakeOver(holder, Double.NaN, true, 3.5D, 25.0D));
+        assertFalse(BlockReservationStore.canTakeOver(holder, -5.0D, true, 3.5D, 25.0D));
+        assertFalse(BlockReservationStore.canTakeOver(holder, Double.POSITIVE_INFINITY, true, 3.5D, 25.0D));
+        assertTrue(BlockReservationStore.canTakeOver(holder, 36.0D, false, 3.5D, 25.0D));
+        assertFalse(BlockReservationStore.canTakeOver(holder, 49.0D, false, 3.5D, 25.0D));
+        assertTrue(BlockReservationStore.canTakeOver(holder, 16.0D, true, 3.5D, 25.0D));
+        assertFalse(BlockReservationStore.canTakeOver(
+                new SquadBlackboard.BlockReservation(1, 200L, 16.0D, false), 15.0D, true, 3.5D, 25.0D));
+
+        BlockPos overflowPos = new BlockPos(50, 70, 50);
+        assertTrue(board.tryReserveBlock(1, overflowPos, 4.0D, false, false, 1000L, Long.MAX_VALUE));
+        assertTrue(board.isReservedByOther(2, overflowPos, 4.0D, false, 1001L));
     }
 
     @Test
@@ -67,8 +98,8 @@ class SquadBlackboardTest {
         SquadBlackboard board = new SquadBlackboard();
         BlockPos contested = new BlockPos(-100, 64, 250);
 
-        assertTrue(board.tryReserveBlock(1, contested, 10L, -50L));
-        assertTrue(board.tryReserveBlock(2, contested, 11L, 0L));
+        assertTrue(board.tryReserveBlock(1, contested, 9.0D, false, false, 10L, -50L));
+        assertTrue(board.tryReserveBlock(2, contested, 9.0D, false, false, 11L, 0L));
 
         int threadCount = 8;
         Thread[] threads = new Thread[threadCount];
@@ -78,7 +109,7 @@ class SquadBlackboardTest {
             final int idx = i;
             threads[i] = new Thread(() -> {
                 for (int iter = 0; iter < 50; iter++) {
-                    if (board.tryReserveBlock(id, contested, 100L + iter, 5L)) {
+                    if (board.tryReserveBlock(id, contested, 9.0D, false, false, 100L + iter, 5L)) {
                         wins[idx]++;
                     }
                     board.releaseBlock(id, contested);
